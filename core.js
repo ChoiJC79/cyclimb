@@ -1,0 +1,246 @@
+// 계산만 하는 코드. 화면이나 저장소를 쓰지 않으므로 Node에서 그대로 검사한다(web-test/core.test.mjs).
+// 점: { t(ms), lat, lon, ele|null, acc, spd, seg }. seg가 다르면 거리를 더하지 않는다.
+
+export const SPORTS = {
+  hike: { title: '등산', max: 8, rest: 0.25, avg: 3 },
+  ride: { title: '자전거', max: 30, rest: 0.8, avg: 14 },
+  run: { title: '달리기', max: 12, rest: 0.25, avg: 6.5 },
+  walk: { title: '걷기', max: 8, rest: 0.25, avg: 3 },
+};
+const R = Math.PI / 180;
+
+export function haversine(aLat, aLon, bLat, bLon) {
+  const h = Math.sin((bLat - aLat) * R / 2) ** 2 + Math.cos(aLat * R) * Math.cos(bLat * R) * Math.sin((bLon - aLon) * R / 2) ** 2;
+  return 2 * 6371008.8 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+function clean(raw, sport) {
+  const out = [];
+  let rejected = 0, breaks = 0, lastSeg = 0;
+  for (const p of raw) {
+    if (!(p.acc >= 0 && p.acc <= 50)) continue;
+    const last = out.at(-1);
+    if (last) {
+      const dt = (p.t - last.t) / 1000;
+      if (dt <= 0) continue;
+      if (p.seg === lastSeg && haversine(last.lat, last.lon, p.lat, p.lon) / dt > SPORTS[sport].max) {
+        // 처음 잡힌 점이 틀렸을 때 나머지를 모두 버리지 않도록, 연속 6번째에는 새 구간으로 받아들인다.
+        if (++rejected <= 5) continue;
+        breaks++;
+      }
+    }
+    rejected = 0;
+    lastSeg = p.seg;
+    out.push({ ...p, seg: p.seg + breaks });
+  }
+  return out;
+}
+
+function smooth(points) {
+  let known = points.find(p => p.ele != null)?.ele ?? 0;
+  const v = points.map(p => (known = p.ele ?? known));
+  return v.map((_, i) => {
+    const w = v.slice(Math.max(0, i - 2), i + 3).sort((a, b) => a - b);
+    return w[w.length >> 1];
+  });
+}
+
+/** 원본은 바꾸지 않는다. 계산법을 고치면 옛 기록도 다시 계산된다. */
+export function analyze(raw, sport) {
+  const points = clean(raw, sport), n = points.length, ele = smooth(points);
+  const cum = new Array(n).fill(0), moved = new Array(n).fill(0), climbed = new Array(n).fill(0);
+  let total = 0, moving = 0, gain = 0, loss = 0, max = 0, anchor = 0;
+  for (let i = 1; i < n; i++) {
+    const a = points[anchor], b = points[i];
+    if (a.seg !== b.seg) anchor = i;
+    else {
+      // 서 있을 때 GPS가 흔들려 거리가 늘지 않도록 5m 이상 움직였을 때만 더한다.
+      const d = haversine(a.lat, a.lon, b.lat, b.lon), dt = (b.t - a.t) / 1000;
+      if (d >= 5) {
+        total += d;
+        if (dt > 0 && d / dt >= SPORTS[sport].rest) moving += dt;
+        anchor = i;
+      }
+    }
+    cum[i] = total; moved[i] = moving;
+  }
+  for (let i = 0, ref = ele[0]; i < n; i++) {
+    const d = ele[i] - ref;
+    if (d >= 5) { gain += d; ref = ele[i]; } else if (d <= -5) { loss -= d; ref = ele[i]; }
+    climbed[i] = gain;
+  }
+  // 최고 속도는 10초 이상 구간의 평균으로 본다.
+  for (let i = 0, j = 0; i < n; i++) {
+    while (j < i && points[i].t - points[j + 1].t >= 10000) j++;
+    const dt = (points[i].t - points[j].t) / 1000;
+    if (dt >= 10 && dt < 30 && points[i].seg === points[j].seg) max = Math.max(max, (cum[i] - cum[j]) / dt);
+  }
+  const splits = [];
+  for (let i = 0, start = 0, km = 1; i < n; i++) {
+    if (cum[i] >= km * 1000 || (i === n - 1 && cum[i] - cum[start] > 50)) {
+      splits.push({ meters: cum[i] - cum[start], seconds: moved[i] - moved[start], gain: climbed[i] - climbed[start] });
+      start = i; km = Math.floor(cum[i] / 1000) + 1;
+    }
+  }
+  return {
+    points, cum, ele, splits, moving, gain, loss, max, distance: total,
+    elapsed: n ? (points[n - 1].t - points[0].t) / 1000 : 0,
+    avg: moving > 0 ? total / moving : 0, top: n ? ele.reduce((a, b) => Math.max(a, b)) : 0,
+  };
+}
+
+/** 누적 거리 m인 곳의 위치. */
+export function at(an, m) {
+  const { points: p, cum, ele } = an;
+  let lo = 0, hi = p.length - 1;
+  while (lo < hi) { const k = (lo + hi) >> 1; if (cum[k] < m) lo = k + 1; else hi = k; }
+  const b = Math.max(1, lo), a = b - 1, span = cum[b] - cum[a];
+  const f = span > 0 ? Math.min(1, Math.max(0, (m - cum[a]) / span)) : 1, mix = (x, y) => x + (y - x) * f;
+  return { lat: mix(p[a].lat, p[b].lat), lon: mix(p[a].lon, p[b].lon), ele: mix(ele[a], ele[b]), t: mix(p[a].t, p[b].t) };
+}
+
+export function summarize(an) {
+  const f = an.points[0];
+  return { distance: an.distance, moving: an.moving, elapsed: an.elapsed, gain: an.gain, top: an.top, max: an.max, lat: f.lat, lon: f.lon };
+}
+
+export function defaultName(sport, ms) {
+  const h = new Date(ms).getHours();
+  return `${h < 5 ? '새벽' : h < 11 ? '아침' : h < 17 ? '낮' : h < 21 ? '저녁' : '밤'} ${SPORTS[sport].title}`;
+}
+
+// ── 안전
+
+/** 국가지점번호. 국내 좌표계 EPSG:5179(GRS80, 중부 127.5도) 기준. 국외면 null. */
+export function pointNumber(lat, lon) {
+  const a = 6378137, f = 1 / 298.257222101, k0 = 0.9996, e2 = f * (2 - f), ep2 = e2 / (1 - e2);
+  const arc = p => a * ((1 - e2 / 4 - 3 * e2 ** 2 / 64 - 5 * e2 ** 3 / 256) * p - (3 * e2 / 8 + 3 * e2 ** 2 / 32 + 45 * e2 ** 3 / 1024) * Math.sin(2 * p)
+    + (15 * e2 ** 2 / 256 + 45 * e2 ** 3 / 1024) * Math.sin(4 * p) - 35 * e2 ** 3 / 3072 * Math.sin(6 * p));
+  const p = lat * R, n = a / Math.sqrt(1 - e2 * Math.sin(p) ** 2), t = Math.tan(p) ** 2, c = ep2 * Math.cos(p) ** 2, q = (lon - 127.5) * R * Math.cos(p);
+  const x = 1e6 + k0 * n * (q + (1 - t + c) * q ** 3 / 6 + (5 - 18 * t + t * t + 72 * c - 58 * ep2) * q ** 5 / 120);
+  const y = 2e6 + k0 * (arc(p) - arc(38 * R) + n * Math.tan(p) * (q * q / 2 + (5 - t + 9 * c + 4 * c * c) * q ** 4 / 24 + (61 - 58 * t + t * t + 600 * c - 330 * ep2) * q ** 6 / 720));
+  const L = '가나다라마바사아', col = L[Math.floor((x - 7e5) / 1e5)], row = L[Math.floor((y - 13e5) / 1e5)];
+  if (!col || !row) return null;
+  const four = v => String(Math.floor((v % 1e5) / 10)).padStart(4, '0');
+  return `${col}${row} ${four(x)} ${four(y)}`;
+}
+
+/** 일출·일몰(ms). 오차는 몇 분이다. */
+export function sunTimes(lat, lon, ms) {
+  const days = Math.floor((ms / 1000 + lon * 240) / 86400), n = days - 10957 + 0.5 - lon / 360;
+  const m = (357.5291 + 0.98560028 * n) % 360, c = 1.9148 * Math.sin(m * R) + 0.02 * Math.sin(2 * m * R) + 0.0003 * Math.sin(3 * m * R);
+  const l = (m + c + 282.9372) % 360;
+  const noon = 10957 * 86400 + 43200 + (n - 0.5 + 0.0053 * Math.sin(m * R) - 0.0069 * Math.sin(2 * l * R)) * 86400;
+  const dec = Math.asin(Math.sin(l * R) * Math.sin(23.44 * R));
+  const cosH = (Math.sin(-0.833 * R) - Math.sin(lat * R) * Math.sin(dec)) / (Math.cos(lat * R) * Math.cos(dec));
+  if (Math.abs(cosH) > 1) return null;
+  const half = Math.acos(cosH) / R / 360 * 86400;
+  return { rise: (noon - half) * 1000, set: (noon + half) * 1000 };
+}
+
+/** 따라가는 경로에서 떨어진 거리(m). */
+export function offRoute(lat, lon, route) {
+  const ky = 111320, kx = ky * Math.cos(lat * R), pts = route.map(p => [(p.lon - lon) * kx, (p.lat - lat) * ky]);
+  let best = pts.length ? Math.hypot(...pts[0]) : Infinity;
+  for (let i = 1; i < pts.length; i++) {
+    const [px, py] = pts[i - 1], dx = pts[i][0] - px, dy = pts[i][1] - py, len = dx * dx + dy * dy;
+    const t = len > 0 ? Math.min(1, Math.max(0, -(px * dx + py * dy) / len)) : 0;
+    best = Math.min(best, Math.hypot(px + t * dx, py + t * dy));
+  }
+  return best;
+}
+
+// ── 배지: 저장하지 않고 기록에서 매번 다시 계산한다.
+
+export function badges(all) {
+  const list = all.filter(a => a.end && a.summary?.distance >= 100 && a.summary.moving > 0 && a.summary.distance / a.summary.moving <= SPORTS[a.sport].avg).sort((a, b) => a.start - b.start);
+  const total = (title, detail, goal, f) => {
+    let sum = 0, earned = null;
+    for (const a of list) { sum += f(a); if (!earned && sum >= goal) earned = a.end; }
+    return { title, detail, progress: Math.min(1, sum / goal), earned };
+  };
+  const best = (title, detail, goal, f) => ({ title, detail, progress: Math.min(1, Math.max(0, ...list.map(f)) / goal), earned: list.find(a => f(a) >= goal)?.end ?? null });
+  const streak = weeks => {
+    let run = 0, longest = 0, last = null, earned = null;
+    for (const a of list) {
+      const w = weekStart(a.start);
+      if (w === last) continue;
+      run = last !== null && Math.round((w - last) / 6048e5) === 1 ? run + 1 : 1;
+      last = w; longest = Math.max(longest, run);
+      if (!earned && run >= weeks) earned = a.end;
+    }
+    return { title: `${weeks}주 연속`, detail: `${weeks}주 동안 매주 운동`, progress: Math.min(1, longest / weeks), earned };
+  };
+  const km = a => a.summary.distance / 1000, up = a => a.summary.gain, only = (s, f) => a => a.sport === s ? f(a) : 0;
+  return [
+    total('첫걸음', '첫 기록 완료', 1, () => 1),
+    total('50km', '누적 거리 50km', 50, km), total('경부 종주', '누적 거리 400km', 400, km), total('1,000km', '누적 거리 1,000km', 1000, km),
+    total('한라산 높이', '누적 상승 1,947m', 1947, up), total('에베레스트 높이', '누적 상승 8,849m', 8849, up),
+    best('천 미터 오름', '한 번 산행에 1,000m 상승', 1000, only('hike', up)),
+    best('10km 달리기', '한 번에 10km', 10, only('run', km)), best('하프 마라톤', '한 번에 21.1km', 21.0975, only('run', km)),
+    best('백 킬로 라이딩', '자전거로 한 번에 100km', 100, only('ride', km)),
+    best('일출 산행', '해 뜨기 전에 시작한 등산', 1, a => {
+      const sun = a.sport === 'hike' && sunTimes(a.summary.lat, a.summary.lon, a.start);
+      return sun && a.start < sun.rise && a.end > sun.rise ? 1 : 0;
+    }),
+    streak(4), streak(12),
+  ];
+}
+
+/** 월요일 0시(현지 시각). */
+export function weekStart(ms) {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - (d.getDay() + 6) % 7).getTime();
+}
+
+// ── GPX
+
+const TYPES = [[/hik|등산|mountain/i, 'hike'], [/rid|bik|cycl|자전거/i, 'ride'], [/run|달리기/i, 'run'], [/walk|걷기/i, 'walk']];
+
+/** 브라우저의 DOMParser를 넘겨받는다. */
+export function parseGpx(text, Parser = globalThis.DOMParser) {
+  const doc = new Parser().parseFromString(text, 'application/xml');
+  const els = (root, tag) => [...root.getElementsByTagName(tag)], first = (root, tag) => els(root, tag)[0]?.textContent.trim();
+  const points = [];
+  let hasTime = true, segs = els(doc, 'trkseg');
+  if (!segs.length) segs = els(doc, 'rte');
+  segs.forEach((s, seg) => {
+    for (const p of [...els(s, 'trkpt'), ...els(s, 'rtept')]) {
+      const lat = parseFloat(p.getAttribute('lat')), lon = parseFloat(p.getAttribute('lon')), t = Date.parse(first(p, 'time') ?? ''), ele = parseFloat(first(p, 'ele'));
+      if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) continue;
+      if (Number.isNaN(t)) hasTime = false;
+      points.push({ t: t || 0, lat, lon, ele: Number.isNaN(ele) ? null : ele, acc: 5, spd: -1, seg });
+    }
+  });
+  if (points.length < 2) throw new Error('경로가 들어 있는 GPX 파일이 아닙니다.');
+  const trk = els(doc, 'trk')[0] ?? els(doc, 'rte')[0], type = trk && first(trk, 'type');
+  return { name: trk && first(trk, 'name'), sport: TYPES.find(([re]) => re.test(type ?? ''))?.[1], points, hasTime };
+}
+
+export function encodeGpx(name, sport, points) {
+  const safe = name.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  let s = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Cyclimb" xmlns="http://www.topografix.com/GPX/1/1">\n<trk><name>${safe}</name><type>${sport}</type><trkseg>\n`;
+  points.forEach((p, i) => {
+    if (i && p.seg !== points[i - 1].seg) s += '</trkseg><trkseg>\n';
+    s += `<trkpt lat="${p.lat}" lon="${p.lon}">${p.ele == null ? '' : `<ele>${p.ele.toFixed(1)}</ele>`}<time>${new Date(p.t).toISOString()}</time></trkpt>\n`;
+  });
+  return s + '</trkseg></trk></gpx>\n';
+}
+
+// ── 표시 형식
+
+const two = n => String(n).padStart(2, '0');
+export const km = m => (m / 1000).toFixed(m < 1e5 ? 2 : 0);
+export function duration(s) {
+  s = Math.max(0, Math.round(s));
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
+}
+/** 달리기·걷기는 1km당 시간, 나머지는 시속. */
+export function pace(mps, sport) {
+  if (sport !== 'run' && sport !== 'walk') return [(mps * 3.6).toFixed(1), 'km/h'];
+  if (!(mps > 0.2)) return ['-', '/km'];
+  const s = Math.round(1000 / mps);
+  return [`${Math.floor(s / 60)}'${two(s % 60)}"`, '/km'];
+}
+export const date = ms => { const d = new Date(ms); return `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`; };
+export const clock = ms => { const d = new Date(ms); return `${two(d.getHours())}:${two(d.getMinutes())}`; };

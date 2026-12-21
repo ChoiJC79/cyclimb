@@ -1,0 +1,579 @@
+import * as maplibregl from './vendor/maplibre-gl.mjs';
+import * as core from './core.js';
+import * as store from './store.js';
+const { SPORTS, analyze, km, duration, pace, date, clock } = core;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+/** 끼워 넣는 값은 모두 이스케이프한다. 이미 만든 HTML은 raw()로 감싼다. */
+const raw = s => ({ raw: s });
+const html = (s, ...v) => s.reduce((o, x, i) => o + x + (i < v.length ? v[i]?.raw ?? esc(v[i]) : ''), '');
+const stat = (label, value, unit = '') => html`<div class="stat"><small>${label}</small><b>${value}</b><i>${unit}</i></div>`;
+const setting = (k, v) => { try { if (v === undefined) return localStorage[k]; localStorage[k] = v; } catch { /* 저장이 막힌 브라우저 */ } };
+const fail = e => { console.error(e); sheet(html`<h2>문제가 생겼습니다</h2><p>${e?.message ?? e}</p>`); };
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const iOS = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+function sheet(body, close = '닫기') {
+  const d = $('sheet');
+  d.innerHTML = body + html`<div class="row"><button data-close>${close}</button></div>`;
+  d.querySelector('[data-close]').onclick = () => d.close();
+  if (!d.open) d.showModal();
+  d.scrollTop = 0;
+  return d;
+}
+
+// ── 기록
+
+const rec = { a: null, state: 'idle', pts: [], seg: 0, stats: null, here: null, watch: null, lock: null, lost: 0, hiddenAt: 0, lastFix: 0, spokenKm: 0, off: 0, sunWarned: false, error: '', writeError: '' };
+let sport = SPORTS[setting('sport')] ? setting('sport') : 'hike', guide = null, map, follow = true;
+
+function watch() {
+  if (rec.watch !== null) navigator.geolocation.clearWatch(rec.watch);
+  if (!navigator.geolocation) { rec.error = 'none'; return notice(); }
+  rec.watch = navigator.geolocation.watchPosition(onFix, e => { rec.error = e.code === 1 ? 'denied' : 'lost'; notice(); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+}
+function unwatch() { if (rec.watch !== null) navigator.geolocation.clearWatch(rec.watch); rec.watch = null; }
+
+async function awake() {
+  if (rec.lock || document.hidden || !navigator.wakeLock) return;
+  try {
+    rec.lock = await navigator.wakeLock.request('screen');
+    rec.lock.addEventListener('release', () => { rec.lock = null; });
+  } catch { rec.lock = null; }
+}
+
+function onFix(pos) {
+  const c = pos.coords, now = Date.now();
+  rec.error = ''; rec.lastFix = now;
+  rec.here = { lat: c.latitude, lon: c.longitude, ele: c.altitude, acc: c.accuracy, spd: c.speed ?? -1,
+    t: Math.abs(now - pos.timestamp) < 864e5 ? Math.min(pos.timestamp, now) : now }; // 기준이 다른 시각을 주는 브라우저가 있다.
+  drawHere();
+  if (rec.state === 'recording' && rec.here.t >= rec.a.start - 1000) keep({ ...rec.here });
+  notice();
+}
+
+function keep(p) {
+  const last = rec.pts.at(-1);
+  if (last) {
+    if (p.t <= last.t) return;
+    // 화면이 꺼져 있던 동안의 경로는 알 수 없으므로 직선으로 채우지 않고 구간을 나눈다.
+    const silent = p.t - Math.max(last.t, rec.resumed); // 일시정지한 시간은 빼고 센다.
+    if (rec.gap && silent > 30000) { rec.seg++; rec.lost += silent; rec.a.lost = rec.lost; store.put(rec.a).catch(() => {}); }
+    else if (p.t - last.t < 10000 && core.haversine(last.lat, last.lon, p.lat, p.lon) < 3) return;
+  }
+  rec.gap = false;
+  p.seg = rec.seg;
+  rec.pts.push(p);
+  store.addPoint(rec.a.id, p).then(() => { rec.writeError = ''; }, e => {
+    if (!rec.writeError) say('기록을 저장하지 못하고 있습니다.');
+    rec.writeError = e?.message || '저장 공간이 부족할 수 있습니다.';
+    notice();
+  });
+  if (guide && p.acc < 30) {
+    rec.off = core.offRoute(p.lat, p.lon, guide.points) > 60 ? rec.off + 1 : 0;
+    if (rec.off === 4) say('경로에서 벗어났습니다. 지도를 확인하세요.');
+  }
+}
+
+async function start() {
+  if (rec.state !== 'idle') return;
+  const now = Date.now(), a = { id: crypto.randomUUID(), sport, name: core.defaultName(sport, now), start: now, end: null, lost: 0 };
+  say(`${SPORTS[sport].title} 기록을 시작합니다.`); // iOS는 단추를 누른 순간에만 음성을 허용하므로 가장 먼저 부른다.
+  navigator.storage?.persist?.().catch(() => {});
+  try { await store.put(a); } catch (e) { return fail(new Error(`이 브라우저에서는 저장할 수 없습니다. 개인정보 보호 모드인지 확인하세요. (${e?.message})`)); }
+  begin(a, []);
+}
+
+function begin(a, pts) {
+  Object.assign(rec, { a, pts, state: 'recording', seg: pts.length ? pts.at(-1).seg + 1 : 0, lost: a.lost ?? 0, gap: false, resumed: 0, off: 0, sunWarned: false, writeError: '', stats: analyze(pts, a.sport), lastFix: Date.now() });
+  rec.spokenKm = Math.floor(rec.stats.distance / 1000);
+  follow = true;
+  watch(); awake(); paint();
+}
+
+function pause() {
+  if (rec.state === 'recording') rec.state = 'paused';
+  else { rec.state = 'recording'; rec.seg++; rec.resumed = Date.now(); }
+  paint();
+}
+
+async function stop() {
+  const { a, pts } = rec;
+  Object.assign(rec, { a: null, state: 'idle', pts: [], stats: null, gap: false });
+  rec.lock?.release().catch(() => {});
+  undim(); paint();
+  await finish(a, pts);
+}
+
+async function finish(a, pts) {
+  const an = analyze(pts, a.sport);
+  if (!(an.distance > 0)) {
+    await store.remove(a.id);
+    return sheet('<h2>저장하지 않았습니다</h2><p>이동한 거리가 없습니다.</p>');
+  }
+  // 마지막 점까지 다시 저장해, 도중에 쓰기에 실패한 점이 있어도 남긴다.
+  const saved = await store.points(a.id);
+  const have = new Set(saved.map(p => p.t));
+  Object.assign(a, { start: an.points[0].t, end: an.points.at(-1).t, summary: core.summarize(an) });
+  await store.add(a, pts.filter(p => !have.has(p.t)));
+  await tab('list');
+  open(a.id);
+}
+
+function say(text) {
+  if (setting('voice') === 'off' || !window.speechSynthesis) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'ko-KR';
+  speechSynthesis.speak(u);
+}
+
+let lastStats = 0;
+function tick() {
+  if (rec.state === 'idle') return;
+  const now = Date.now();
+  // ponytail: 매번 처음부터 계산한다. 하루를 넘는 기록에서 느리면 증분 계산으로 바꾼다.
+  if (now - lastStats > 3000 + rec.pts.length / 4) {
+    lastStats = now;
+    rec.stats = analyze(rec.pts, rec.a.sport);
+    if ($('dim').hidden) drawTrack();
+    const n = Math.floor(rec.stats.distance / 1000);
+    if (n > rec.spokenKm) {
+      rec.spokenKm = n;
+      const m = Math.floor(rec.stats.moving / 60);
+      say(`${n}킬로미터. 이동 시간 ${m >= 60 ? `${Math.floor(m / 60)}시간 ` : ''}${m % 60}분.`);
+    }
+  }
+  const sun = rec.a.sport === 'hike' && !rec.sunWarned && rec.here && core.sunTimes(rec.here.lat, rec.here.lon, now);
+  if (sun && now > sun.set - 72e5 && now < sun.set) { rec.sunWarned = sun.set; say(`해가 ${clock(sun.set)}에 집니다. 하산 시각을 확인하세요.`); }
+  awake(); live(); notice();
+}
+setInterval(tick, 1000);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (rec.state !== 'recording') return unwatch(); rec.gap = true; return; }
+  // 돌아왔을 때 위치 받기가 멈춰 있는 일이 있어 다시 시작한다.
+  if (rec.state !== 'idle' || !$('view-record').hidden) watch();
+  if (rec.state !== 'idle') { rec.gap = true; rec.lastFix = Date.now(); awake(); tick(); }
+});
+addEventListener('beforeunload', e => { if (rec.state !== 'idle') e.preventDefault(); });
+
+// ── 기록 화면
+
+function paint() {
+  const on = rec.state !== 'idle';
+  $('idle').hidden = on; $('live').hidden = !on; $('tabs').hidden = on;
+  $('b-pause').textContent = rec.state === 'paused' ? '다시 시작' : '일시정지';
+  $('b-start').textContent = `${SPORTS[sport].title} 시작`;
+  $('sports').innerHTML = Object.entries(SPORTS).map(([k, s]) => html`<button data-sport="${k}" aria-pressed="${k === sport}">${s.title}</button>`).join('');
+  lastStats = 0;
+  live(); notice(); drawTrack(); setTimeout(() => map?.resize());
+}
+
+function live() {
+  if (rec.state === 'idle') return;
+  const s = rec.stats, sp = rec.a.sport, [v, unit] = pace(Math.max(0, rec.here?.spd ?? 0), sp), total = duration((Date.now() - rec.a.start) / 1000);
+  $('stats').innerHTML = stat('거리', km(s.distance), 'km') + stat('전체 시간', total) + stat('현재 속도', v, unit)
+    + stat('고도', rec.here?.ele == null ? '-' : Math.round(rec.here.ele), 'm') + stat('누적 상승', Math.round(s.gain), 'm') + stat('이동 시간', duration(s.moving));
+  if (!$('dim').hidden) $('dim-stats').innerHTML = html`<div><b>${km(s.distance)}</b><small>km</small></div><div><b>${total}</b><small>${rec.state === 'paused' ? '일시정지 중' : '전체 시간'}</small></div>${raw(warnings().filter(w => w[1]).map(w => html`<div class="bad">${w[0]}</div>`).join(''))}`;
+}
+
+function warnings() {
+  const w = [];
+  if (rec.error === 'none') w.push(['이 브라우저는 위치를 지원하지 않습니다.', true]);
+  if (rec.error === 'denied') w.push(['위치 권한이 꺼져 있습니다.', true, 'denied']);
+  if (rec.state === 'idle') return w;
+  if (rec.writeError) w.push([`저장하지 못하고 있습니다. ${rec.writeError}`, true]);
+  const silent = Date.now() - rec.lastFix;
+  if (rec.state === 'recording' && rec.error !== 'denied' && silent > 45000) w.push([`${Math.round(silent / 1000)}초 동안 위치를 받지 못했습니다. 하늘이 보이는 곳인지 확인하세요.`, true]);
+  if (rec.off >= 4) w.push(['경로에서 벗어났습니다.', true]);
+  if (rec.lost > 0) w.push([`화면이 꺼지거나 다른 앱을 쓰는 동안 ${duration(rec.lost / 1000)}이 기록되지 않았습니다.`]);
+  if (!rec.lock && !document.hidden) w.push(['화면이 저절로 꺼질 수 있습니다. 설정 > 디스플레이 및 밝기 > 자동 잠금을 「안 함」으로 바꾸고 저전력 모드를 끄세요.']);
+  if (rec.sunWarned && Date.now() < rec.sunWarned) w.push([`해가 ${clock(rec.sunWarned)}에 집니다.`]);
+  return w;
+}
+
+let shown = '';
+function notice() {
+  let s = warnings().map(([t, bad, help]) => html`<div class="note ${bad ? 'bad' : ''}"><span>${t}</span> ${raw(help ? '<button data-help="denied">켜는 방법</button>' : '')}</div>`).join('');
+  if (rec.state === 'idle' && iOS && !standalone) s += '<div class="note"><span>먼저 홈 화면에 추가하세요. 사파리에서 한 기록은 홈 화면 앱으로 옮겨지지 않습니다.</span> <button data-help="install">추가하는 방법</button></div>';
+  if (rec.state === 'idle' && guide) s += html`<div class="note"><span>「${guide.name}」 경로를 따라갑니다.</span> <button data-help="unguide">그만 따라가기</button></div>`;
+  if (s !== shown) $('notice').innerHTML = shown = s;
+}
+
+const HELP = {
+  install: `<h2>홈 화면에 추가</h2><p>1. 사파리에서 이 페이지를 엽니다.</p><p>2. 공유 단추를 누릅니다. 보이지 않으면 주소창 옆 「…」을 먼저 누릅니다.</p><p>3. 「홈 화면에 추가」를 누르고 「웹 앱으로 열기」를 켠 채 추가합니다.</p><p>4. 홈 화면의 사이클라임 아이콘으로 엽니다.</p>`,
+  denied: `<h2>위치 권한 켜기</h2><p>1. 아이폰 설정 > 개인정보 보호 및 보안 > 위치 서비스를 켭니다.</p><p>2. 같은 화면의 「Safari 웹 사이트」에서 「앱을 사용하는 동안」과 「정확한 위치」를 켭니다.</p><p>3. 앱을 완전히 닫았다가 다시 열고 위치를 허용합니다.</p><p class="sub">그래도 안 되면 홈 화면에서 앱을 다시 추가하기 전에 활동 화면에서 백업부터 하세요. 앱을 지우면 기록도 사라집니다.</p>`,
+};
+
+function safety() {
+  const h = rec.here, num = h && core.pointNumber(h.lat, h.lon), sun = h && core.sunTimes(h.lat, h.lon, Date.now());
+  sheet(h ? html`<h2>구조 요청 때 알려 줄 위치</h2>${raw(num ? html`<div class="sub">국가지점번호</div><div class="num">${num}</div>` : '')}
+    <div class="sub">위도, 경도</div><div class="num">${h.lat.toFixed(5)}, ${h.lon.toFixed(5)}</div>
+    <p class="sub">오차 약 ${Math.round(h.acc)}m · ${clock(h.t)}에 측정</p><a class="call" href="tel:119">119에 전화하기</a>
+    ${raw(sun ? html`<p>일출 ${clock(sun.rise)} · 일몰 ${clock(sun.set)}</p><p class="sub">산에서는 능선에 가려 일몰보다 일찍 어두워집니다.</p>` : '')}`
+    : '<h2>위치를 찾는 중입니다</h2><p>하늘이 보이는 곳으로 이동해 주세요.</p><a class="call" href="tel:119">119에 전화하기</a>');
+}
+
+function dim() { $('dim').hidden = false; $('map').hidden = true; live(); }
+function undim() { if ($('dim').hidden) return; $('dim').hidden = true; $('map').hidden = false; map?.resize(); drawTrack(); }
+
+// ── 지도
+
+let stylePromise;
+/** 한국어 이름을 쓰고 등산로와 봉우리를 눈에 띄게 한 OpenFreeMap 지도. */
+function mapStyle() {
+  return stylePromise ??= fetch('https://tiles.openfreemap.org/styles/liberty').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(s => {
+    const name = ['coalesce', ['get', 'name:ko'], ['get', 'name']];
+    for (const l of s.layers) if (l.layout?.['text-field'] && JSON.stringify(l.layout['text-field']).includes('name')) l.layout['text-field'] = name;
+    const font = s.layers.find(l => l.layout?.['text-font'])?.layout['text-font'];
+    const src = Object.keys(s.sources).find(k => s.sources[k].type === 'vector');
+    s.layers.push(
+      { id: 'cy-path', type: 'line', source: src, 'source-layer': 'transportation', minzoom: 12, filter: ['==', ['get', 'class'], 'path'], paint: { 'line-color': '#a8481a', 'line-width': 1.6, 'line-dasharray': [3, 1.5] } },
+      { id: 'cy-peak', type: 'symbol', source: src, 'source-layer': 'mountain_peak', minzoom: 10, layout: { 'text-field': ['concat', '▲ ', name, ['case', ['has', 'ele'], ['concat', '\n', ['to-string', ['get', 'ele']], 'm'], '']], 'text-font': font, 'text-size': 13 }, paint: { 'text-color': '#5b2b0e', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } });
+    return s;
+  }).catch(() => { stylePromise = null; return { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#dfe6df' } }] }; });
+}
+
+const line = pts => ({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: segments(pts) } });
+function segments(pts) {
+  const step = Math.max(1, Math.floor(pts.length / 3000)), out = [];
+  pts.forEach((p, i) => {
+    const fresh = !i || p.seg !== pts[i - 1].seg;
+    if (fresh) out.push([]);
+    if (fresh || i % step === 0 || i === pts.length - 1) out.at(-1).push([p.lon, p.lat]);
+  });
+  return out.filter(s => s.length > 1);
+}
+function addLine(m, id, color, width) {
+  m.addSource(id, { type: 'geojson', data: line([]) });
+  m.addLayer({ id: `${id}-case`, type: 'line', source: id, layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': width + 3 } });
+  m.addLayer({ id, type: 'line', source: id, layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': color, 'line-width': width } });
+}
+
+let marker, mapReady = false;
+async function initMap() {
+  map = new maplibregl.Map({ container: 'map', style: await mapStyle(), center: [127.0, 37.55], zoom: 10, attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false });
+  map.touchZoomRotate.disableRotation();
+  map.on('dragstart', () => { follow = false; });
+  map.on('load', () => { addLine(map, 'guide', '#2f7de1', 5); addLine(map, 'track', '#ff5c14', 5); mapReady = true; drawTrack(); drawHere();
+    setTimeout(() => document.querySelector('#map .maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'), 5000); }); // 출처는 5초 보여 준 뒤 ⓘ 단추로 접는다.
+  const el = document.createElement('div');
+  el.style.cssText = 'width:20px;height:20px;border-radius:50%;background:#1f7bff;border:3px solid #fff;box-shadow:0 0 6px #0008';
+  marker = new maplibregl.Marker({ element: el });
+}
+function drawHere() {
+  if (!rec.here || !marker || !$('dim').hidden) return;
+  marker.setLngLat([rec.here.lon, rec.here.lat]).addTo(map);
+  if (follow) map.easeTo({ center: [rec.here.lon, rec.here.lat], zoom: Math.max(map.getZoom(), 15), padding: { bottom: rec.state === 'idle' ? 140 : 220 }, duration: 600 });
+}
+function drawTrack() {
+  if (!mapReady) return;
+  map.getSource('track').setData(line(rec.pts));
+  map.getSource('guide').setData(line(guide?.points ?? []));
+}
+
+function mapMenu() {
+  const d = sheet(`<h2>지도</h2><div class="menu"><button data-a="save">지금 보이는 지역 저장</button><button data-a="guide">따라갈 GPX 고르기</button></div><p class="sub">산에 가기 전에 와이파이에서 산 전체가 보이게 맞추고 저장하세요. 통신이 없어도 지도가 보입니다.</p><p id="m-out" role="status"></p>`);
+  d.querySelector('[data-a=guide]').onclick = () => { d.close(); $('f-guide').click(); };
+  d.querySelector('[data-a=save]').onclick = async e => {
+    e.target.disabled = true;
+    const say = t => { $('m-out') && ($('m-out').textContent = t); };
+    try { say(await saveArea(say)); } catch (x) { say(`저장하지 못했습니다. ${x.message}`); }
+    e.target.disabled = false;
+  };
+}
+
+/** 보이는 지역의 지도 조각을 미리 받는다. 보관은 sw.js가 한다. */
+async function saveArea(say) {
+  if (!navigator.serviceWorker?.controller) throw new Error('앱을 한 번 닫았다가 다시 열어 주세요.');
+  const src = Object.values((await mapStyle()).sources).find(s => s.type === 'vector');
+  if (!src) throw new Error('지도 서버에 연결하지 못했습니다. 통신을 확인하고 다시 눌러 주세요.');
+  const tpl = src.tiles?.[0] ?? (await (await fetch(src.url)).json()).tiles[0], b = map.getBounds(), urls = [];
+  const x = (lon, z) => Math.floor((lon + 180) / 360 * 2 ** z), y = (lat, z) => Math.floor((1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * 2 ** z);
+  for (let z = 6; z <= 14; z++) for (let i = x(b.getWest(), z); i <= x(b.getEast(), z); i++) for (let j = y(b.getNorth(), z); j <= y(b.getSouth(), z); j++) urls.push(tpl.replace('{z}', z).replace('{x}', i).replace('{y}', j));
+  if (urls.length > 500) throw new Error('지역이 너무 넓습니다. 산 하나가 보일 만큼 확대해 주세요.');
+  let n = 0, bad = 0;
+  const work = async () => { for (let u; (u = urls.pop());) { await fetch(u).then(r => { if (!r.ok && r.status !== 204) bad++; return r.arrayBuffer(); }).catch(() => bad++); say(`${++n}개 받는 중`); } };
+  await Promise.all([work(), work(), work(), work()]);
+  if (bad) throw new Error(`${bad}개를 받지 못했습니다. 다시 눌러 주세요.`);
+  return `저장했습니다. 지도 조각 ${n}개입니다.`;
+}
+
+// ── 활동
+
+let current = null;
+function closeDetail() { current?.map?.remove(); current?.fly?.destroy(); current?.abort?.abort(); current = null; }
+
+async function renderList() {
+  closeDetail();
+  const all = (await store.list()).filter(a => a.end);
+  $('view-list').innerHTML = html`<div class="head"><h1>활동</h1><button data-a="more">가져오기·백업</button></div>${raw(all.length ? all.map(a => html`<button class="item" data-id="${a.id}"><b>${a.name}</b><br><small>${date(a.start)} ${clock(a.start)} · ${SPORTS[a.sport].title}</small><div>${km(a.summary.distance)}km · ${duration(a.summary.moving)} · 상승 ${Math.round(a.summary.gain)}m</div></button>`).join('') : '<p class="sub">아직 기록이 없습니다. 기록 화면에서 시작하거나 예전 운동의 GPX 파일을 가져오세요.</p>')}`;
+}
+$('view-list').addEventListener('click', e => {
+  const id = e.target.closest('[data-id]')?.dataset.id;
+  if (id) return open(id).catch(fail);
+  if (e.target.closest('[data-a=more]')) {
+    const d = sheet(`<h2>가져오기·백업</h2><div class="menu"><button data-a="gpx">GPX 파일 가져오기</button><button data-a="backup">전체 기록 백업 파일 만들기</button><button data-a="restore">백업 파일에서 되살리기</button></div><p class="sub">기록은 이 폰에만 있습니다. 홈 화면에서 앱을 지우면 기록도 사라지므로 가끔 백업해 파일 앱에 저장하세요.</p><p id="m-out" role="status"></p>`);
+    d.querySelector('[data-a=gpx]').onclick = () => { d.close(); $('f-gpx').click(); };
+    d.querySelector('[data-a=restore]').onclick = () => { d.close(); $('f-backup').click(); };
+    d.querySelector('[data-a=backup]').onclick = () => backup().catch(fail);
+  }
+});
+
+async function open(id) {
+  const a = (await store.list()).find(x => x.id === id);
+  if (!a) return;
+  closeDetail();
+  const pts = await store.points(id), an = analyze(pts, a.sport), [avg, u1] = pace(an.avg, a.sport), [top, u2] = pace(an.max, a.sport), v = $('view-list');
+  current = { a, an, pts };
+  v.scrollTop = 0;
+  v.innerHTML = html`<div class="head"><button data-b="back">← 활동</button><button data-b="edit">편집</button></div>
+    <h1 style="margin-top:14px">${a.name}</h1><p class="sub">${date(a.start)} ${clock(a.start)} · ${SPORTS[a.sport].title}</p>
+    <div class="box" id="d-map"></div>
+    <div class="row"><button class="primary" data-b="video">3D 영상 만들기</button><button data-b="gpx">GPX 보내기</button></div>
+    <h2>요약</h2><div class="grid">${raw(stat('거리', km(an.distance), 'km') + stat('이동 시간', duration(an.moving)) + stat('전체 시간', duration(an.elapsed)) + stat('평균', avg, u1) + stat('최고', top, u2) + stat('최고 고도', Math.round(an.top), 'm') + stat('누적 상승', Math.round(an.gain), 'm') + stat('누적 하강', Math.round(an.loss), 'm'))}</div>
+    ${raw(a.lost ? html`<p class="note" style="margin-top:14px">화면이 꺼지거나 다른 앱을 쓰는 동안 ${duration(a.lost / 1000)}이 기록되지 않았습니다. 그동안의 거리는 빠져 있습니다.</p>` : '')}
+    <h2>고도</h2>${raw(chart(an))}
+    <h2>구간</h2><table>${raw(an.splits.map((s, i) => { const [p, u] = pace(s.seconds > 0 ? s.meters / s.seconds : 0, a.sport); return html`<tr><td>${s.meters >= 990 ? `${i + 1}km` : `마지막 ${Math.round(s.meters)}m`}</td><td>${p} ${u}</td><td>상승 ${Math.round(s.gain)}m</td></tr>`; }).join(''))}</table>`;
+  v.querySelector('[data-b=back]').onclick = () => renderList().catch(fail);
+  v.querySelector('[data-b=edit]').onclick = edit;
+  v.querySelector('[data-b=video]').onclick = () => video().catch(fail);
+  v.querySelector('[data-b=gpx]').onclick = () => share(new File([core.encodeGpx(a.name, a.sport, pts)], `${fileName(a.name)}.gpx`, { type: 'application/gpx+xml' })).catch(fail);
+  const style = await mapStyle();
+  if (current?.a !== a) return;
+  const b = new maplibregl.LngLatBounds();
+  an.points.forEach(p => b.extend([p.lon, p.lat]));
+  const m = current.map = new maplibregl.Map({ container: 'd-map', style, bounds: b, fitBoundsOptions: { padding: 36, maxZoom: 16 }, attributionControl: { compact: true }, cooperativeGestures: false, dragRotate: false });
+  m.on('load', () => { addLine(m, 'track', '#ff5c14', 5); m.getSource('track').setData(line(an.points)); });
+}
+
+function chart(an) {
+  const W = 600, H = 150, lo = an.ele.reduce((a, b) => Math.min(a, b)), hi = Math.max(lo + 30, an.top), P = [];
+  for (let i = 0; i <= 200; i++) P.push(`${(W * i / 200).toFixed(1)},${(H - 10 - (H - 40) * (core.at(an, an.distance * i / 200).ele - lo) / (hi - lo)).toFixed(1)}`);
+  return html`<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="고도 ${Math.round(lo)}m에서 ${Math.round(an.top)}m"><polygon points="0,${H} ${P.join(' ')} ${W},${H}" fill="#ff7a2f55" stroke="none"/><polyline points="${P.join(' ')}" stroke="#ff7a2f" vector-effect="non-scaling-stroke"/></svg><p class="sub">최저 ${Math.round(lo)}m · 최고 ${Math.round(an.top)}m</p>`;
+}
+
+function edit() {
+  const { a, an, pts } = current;
+  const d = sheet(html`<h2>편집</h2><p><input type="text" id="e-name" aria-label="이름" value="${a.name}" maxlength="60"></p><p><select id="e-sport" aria-label="종목">${raw(Object.entries(SPORTS).map(([k, s]) => html`<option value="${k}" ${raw(k === a.sport ? 'selected' : '')}>${s.title}</option>`).join(''))}</select></p>
+    <div class="menu"><button class="primary" data-b="save">저장</button><button data-b="follow">이 경로 따라가기</button><button class="danger" data-b="del">삭제</button></div>`, '취소');
+  d.querySelector('[data-b=save]').onclick = async () => {
+    try {
+      const s = $('e-sport').value, next = { ...a, name: $('e-name').value.trim() || a.name, sport: s, summary: core.summarize(s === a.sport ? an : analyze(pts, s)) };
+      await store.put(next); d.close(); await open(a.id);
+    } catch (e) { fail(e); }
+  };
+  d.querySelector('[data-b=follow]').onclick = () => setGuide({ name: a.name, points: an.points }).then(() => { d.close(); tab('record'); }, fail);
+  d.querySelector('[data-b=del]').onclick = e => {
+    if (e.target.dataset.sure) return store.remove(a.id).then(() => { d.close(); return renderList(); }).catch(fail);
+    e.target.dataset.sure = 1; e.target.textContent = '되돌릴 수 없습니다. 한 번 더 누르면 삭제합니다';
+  };
+}
+
+const fileName = s => s.replace(/[\\/:*?"<>|]/g, '-').slice(0, 50) || 'cyclimb';
+async function share(file) {
+  if (navigator.canShare?.({ files: [file] })) return navigator.share({ files: [file] }).catch(e => { if (e.name !== 'AbortError') throw e; });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+// ── 영상
+
+const vopt = { shape: 'portrait', seconds: 30, photos: [], guessed: 0 };
+async function video() {
+  const { a, an } = current;
+  if (an.distance < 200) return sheet('<h2>경로가 너무 짧습니다</h2><p>200m 이상 움직인 기록부터 영상을 만들 수 있습니다.</p>');
+  const V = await import('./video.js'), v = $('view-list'), me = current;
+  vopt.photos = []; vopt.guessed = 0;
+  current.map?.remove(); current.map = null;
+  v.scrollTop = 0;
+  v.innerHTML = html`<div class="head"><button data-b="back">← 뒤로</button></div><h1 style="margin-top:14px">3D 영상</h1>
+    <div class="box" id="fly"></div><p id="v-out" class="sub" role="status"></p>
+    <div class="row"><button data-b="play">미리 보기</button><button class="primary" data-b="make">영상 만들기</button></div><div id="v-done"></div>
+    <h2>설정</h2><div class="seg" id="v-shape">${raw(Object.entries(V.SHAPES).map(([k, s]) => html`<button data-v="${k}">${s[0]}</button>`).join(''))}</div>
+    <div class="seg" id="v-sec"><button data-v="20">20초</button><button data-v="30">30초</button><button data-v="60">60초</button></div>
+    <button data-b="photo" style="width:100%">운동 사진 넣기</button><p class="sub" id="v-photo">사진은 이 폰 안에서만 쓰입니다. 최대 8장입니다.</p>`;
+  const q = b => v.querySelector(`[data-b=${b}]`), out = t => { if (current === me) $('v-out').textContent = t; };
+  q('back').onclick = () => open(a.id).catch(fail);
+  const build = async () => {
+    current.fly?.destroy(); current.fly = null;
+    $('v-done').innerHTML = '';
+    for (const [id, val] of [['v-shape', vopt.shape], ['v-sec', String(vopt.seconds)]]) for (const b of $(id).children) b.setAttribute('aria-pressed', b.dataset.v === val);
+    const [, w, h] = V.SHAPES[vopt.shape], box = $('fly');
+    box.innerHTML = '<div></div>';
+    const el = box.firstChild, width = Math.min(box.clientWidth, box.clientWidth * (h > w ? 0.72 : 1));
+    el.style.cssText = `width:${width}px;aspect-ratio:${w}/${h}`;
+    q('play').disabled = q('make').disabled = true;
+    const { fly, ready } = V.createFlyover(el, an, a, vopt);
+    me.fly = fly;
+    fly.on('status', out);
+    fly.on('state', s => { if (current === me) q('play').textContent = s === 'playing' ? '멈춤' : '미리 보기'; });
+    await ready;
+    if (me.fly !== fly || current !== me) return;
+    q('play').disabled = q('make').disabled = false;
+    out('');
+  };
+  const rebuild = () => build().catch(e => { if (current === me) { out(`만들 수 없습니다. ${e.message}`); console.error(e); } });
+  $('v-shape').onclick = e => { const k = e.target.dataset.v; if (k && !me.abort) { vopt.shape = k; rebuild(); } };
+  $('v-sec').onclick = e => { const k = e.target.dataset.v; if (k && !me.abort) { vopt.seconds = +k; rebuild(); } };
+  q('photo').onclick = () => { if (!me.abort) $('f-photo').click(); };
+  $('f-photo').onchange = async e => {
+    const files = [...e.target.files]; e.target.value = '';
+    if (!files.length || current !== me) return;
+    try {
+      Object.assign(vopt, await V.readPhotos(files, an));
+      $('v-photo').textContent = `사진 ${vopt.photos.length}장을 넣습니다.${vopt.guessed ? ` ${vopt.guessed}장은 찍은 시각을 알 수 없어 경로에 고르게 나눴습니다.` : ''}`;
+      rebuild();
+    } catch (x) { fail(x); }
+  };
+  q('play').onclick = () => me.fly?.toggle();
+  q('make').onclick = async () => {
+    if (me.abort) return me.abort.abort();
+    if (!window.VideoEncoder) return sheet('<h2>영상을 만들 수 없습니다</h2><p>이 브라우저는 영상 저장을 지원하지 않습니다. 아이폰은 iOS 16.4 이상이어야 합니다.</p>');
+    me.abort = new AbortController();
+    q('make').textContent = '취소'; q('play').disabled = true;
+    const lock = await navigator.wakeLock?.request('screen').catch(() => null), t0 = Date.now();
+    // 화면을 벗어나면 iOS가 그리기를 멈추므로, 끝난 뒤 이유를 알려 준다.
+    let left = false;
+    const onHide = () => { left ||= document.hidden; };
+    document.addEventListener('visibilitychange', onHide);
+    try {
+      const r = await me.fly.exportVideo({ format: 'mp4', fps: 30, bitrate: 10e6, signal: me.abort.signal, onProgress: f => {
+        const s = (Date.now() - t0) / 1000;
+        out(`영상을 만드는 중 ${Math.round(f * 100)}%${f > 0.05 ? `, 약 ${duration(s / f - s)} 남음` : ''}. 이 화면을 켜 두세요.`);
+      } });
+      const file = new File([r.blob], `${fileName(a.name)}.mp4`, { type: 'video/mp4' });
+      out(`${(file.size / 1e6).toFixed(0)}MB, ${duration((Date.now() - t0) / 1000)} 걸렸습니다.`);
+      $('v-done').innerHTML = '<div class="row"><button class="primary big">사진에 저장·보내기</button></div>';
+      $('v-done').querySelector('button').onclick = () => share(file).catch(fail);
+      me.result = file;
+    } catch (e) {
+      if (e.name === 'AbortError') out('만들기를 멈췄습니다.');
+      else { console.error(e); out(left ? '화면을 벗어나 영상을 끝내지 못했습니다. 다시 만들어 주세요.' : `영상을 만들지 못했습니다. ${e.message}`); }
+    } finally {
+      document.removeEventListener('visibilitychange', onHide);
+      lock?.release().catch(() => {});
+      me.abort = null;
+      if (current === me && q('make')) { q('make').textContent = '영상 만들기'; q('play').disabled = false; }
+    }
+  };
+  await rebuild();
+}
+
+// ── 가져오기와 백업
+
+async function importGpx(files) {
+  const known = new Set((await store.list()).map(a => a.start));
+  let ok = 0, dup = 0;
+  const bad = [];
+  for (const f of files) {
+    try {
+      const g = core.parseGpx(await f.text());
+      if (!g.hasTime) throw new Error('시간 정보가 없습니다. 따라가기 경로로는 쓸 수 있습니다.');
+      const s = g.sport ?? sport, an = analyze(g.points, s);
+      if (!(an.distance > 0)) throw new Error('이동한 거리가 없습니다.');
+      const start = an.points[0].t;
+      if (known.has(start)) { dup++; continue; }
+      await store.add({ id: crypto.randomUUID(), sport: s, name: (g.name || core.defaultName(s, start)).slice(0, 60), start, end: an.points.at(-1).t, summary: core.summarize(an) }, g.points);
+      known.add(start); ok++;
+    } catch (e) { bad.push(`${f.name}: ${e.message}`); }
+  }
+  await renderList();
+  sheet(html`<h2>가져오기 결과</h2><p>${ok}개를 가져왔습니다.${dup ? ` ${dup}개는 이미 있습니다.` : ''}</p>${raw(bad.map(b => html`<p class="note bad">${b}</p>`).join(''))}<p class="sub">종목이 다르면 기록을 열어 편집에서 바꾸세요.</p>`);
+}
+
+async function setGuide(g) { guide = g; rec.off = 0; await store.set('guide', g); drawTrack(); notice(); }
+
+async function backup() {
+  const out = [];
+  for (const a of (await store.list()).filter(a => a.end)) out.push({ ...a, points: (await store.points(a.id)).map(p => [p.t, p.lat, p.lon, p.ele, p.acc, p.spd, p.seg]) });
+  const file = new File([JSON.stringify({ app: 'cyclimb', version: 1, activities: out })], `사이클라임-백업-${new Date().toISOString().slice(0, 10)}.json`, { type: 'application/json' });
+  // 파일을 만드는 동안 단추를 누른 효력이 사라지므로, 한 번 더 누르게 한다.
+  const d = sheet(html`<h2>백업 파일</h2><p>기록 ${out.length}개, ${(file.size / 1e6).toFixed(1)}MB입니다.</p><div class="menu"><button class="primary">파일 앱에 저장·보내기</button></div>`);
+  d.querySelector('.primary').onclick = () => share(file).catch(fail);
+}
+
+async function restore(file) {
+  const d = JSON.parse(await file.text());
+  if (d?.app !== 'cyclimb' || !Array.isArray(d.activities)) throw new Error('사이클라임 백업 파일이 아닙니다.');
+  const known = new Set((await store.list()).map(a => a.id));
+  let n = 0;
+  for (const { points, ...a } of d.activities) {
+    if (known.has(a.id) || !SPORTS[a.sport] || !Array.isArray(points)) continue;
+    const pts = points.map(([t, lat, lon, ele, acc, spd, seg]) => ({ t: +t, lat: +lat, lon: +lon, ele: ele == null ? null : +ele, acc: +acc, spd: +spd, seg: +seg })), an = analyze(pts, a.sport);
+    if (!(an.distance > 0)) continue;
+    await store.add({ id: String(a.id), sport: a.sport, name: String(a.name).slice(0, 60), start: an.points[0].t, end: an.points.at(-1).t, lost: +a.lost || 0, summary: core.summarize(an) }, pts);
+    n++;
+  }
+  await renderList();
+  sheet(html`<h2>되살리기 결과</h2><p>기록 ${n}개를 되살렸습니다. 이미 있는 기록은 그대로 두었습니다.</p>`);
+}
+
+const pick = (id, f) => { $(id).onchange = e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) f(files).catch(fail); }; };
+pick('f-gpx', importGpx);
+pick('f-backup', ([f]) => restore(f));
+pick('f-guide', async ([f]) => { const g = core.parseGpx(await f.text()); await setGuide({ name: g.name || f.name, points: g.points }); follow = false; const b = new maplibregl.LngLatBounds(); g.points.forEach(p => b.extend([p.lon, p.lat])); map?.fitBounds(b, { padding: 60 }); });
+
+// ── 통계
+
+async function renderStats() {
+  const all = (await store.list()).filter(a => a.end), now = new Date(), thisWeek = core.weekStart(Date.now());
+  const sum = (title, from) => {
+    const s = all.filter(a => a.start >= from).map(a => a.summary), add = k => s.reduce((t, x) => t + x[k], 0);
+    return html`<h2>${title} ${s.length}회</h2><div class="grid">${raw(stat('거리', km(add('distance')), 'km') + stat('이동 시간', duration(add('moving'))) + stat('누적 상승', Math.round(add('gain')), 'm'))}</div>`;
+  };
+  const weeks = Array.from({ length: 12 }, () => 0);
+  for (const a of all) { const i = 11 - Math.round((thisWeek - core.weekStart(a.start)) / 6048e5); if (i >= 0 && i < 12) weeks[i] += a.summary.distance / 1000; }
+  const most = Math.max(...weeks, 1), bs = core.badges(all);
+  $('view-stats').innerHTML = html`<h1>통계</h1>${raw(sum('이번 달', new Date(now.getFullYear(), now.getMonth(), 1).getTime()) + sum('올해', new Date(now.getFullYear(), 0, 1).getTime()))}
+    <h2>최근 12주 거리</h2><div class="bars" role="img" aria-label="주별 거리 ${weeks.map(w => w.toFixed(1)).join(', ')}km">${raw(weeks.map(w => `<i style="height:${w / most * 100}%"></i>`).join(''))}</div><p class="sub">가장 많은 주 ${Math.max(...weeks).toFixed(1)}km · 맨 오른쪽이 이번 주</p>
+    <h2>배지 ${bs.filter(b => b.earned).length}/${bs.length}</h2><div class="badges">${raw(bs.map(b => html`<div class="badge ${b.earned ? 'on' : ''}"><b>${b.title}</b>${b.detail}<br>${raw(b.earned ? html`${date(b.earned)}` : html`<progress value="${b.progress}"></progress>`)}</div>`).join(''))}</div>
+    <h2>설정</h2><label class="set">1km마다 음성 안내<input type="checkbox" id="s-voice" ${raw(setting('voice') === 'off' ? '' : 'checked')}></label>
+    <p class="sub">지도: OpenFreeMap, OpenMapTiles, OpenStreetMap 기여자. 위성: Sentinel-2 cloudless by EOX. 영상: trail-flyover(MIT), MapLibre, Mediabunny. <a href="vendor/LICENSES.txt" style="color:inherit">라이선스</a></p>`;
+  $('s-voice').onchange = e => setting('voice', e.target.checked ? 'on' : 'off');
+}
+
+// ── 시작
+
+async function tab(name) {
+  for (const t of ['record', 'list', 'stats']) $(`view-${t}`).hidden = t !== name;
+  for (const b of $('tabs').children) if (b.dataset.tab === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  if (name !== 'list') closeDetail();
+  if (name === 'record') { watch(); setTimeout(() => map?.resize()); } else if (rec.state === 'idle') unwatch();
+  if (name === 'list') await renderList();
+  if (name === 'stats') await renderStats();
+}
+$('tabs').onclick = e => { const t = e.target.closest('[data-tab]')?.dataset.tab; if (t) tab(t).catch(fail); };
+$('sports').onclick = e => { const s = e.target.dataset.sport; if (s) { sport = s; setting('sport', s); paint(); } };
+$('notice').onclick = e => { const h = e.target.dataset.help; if (h === 'unguide') setGuide(null).catch(fail); else if (h) sheet(HELP[h]); };
+$('b-start').onclick = () => start().catch(fail);
+$('b-pause').onclick = pause;
+$('b-stop').onclick = () => {
+  const d = sheet('<h2>기록을 끝낼까요?</h2><div class="menu"><button class="stop">끝내고 저장</button></div>', '계속 기록');
+  d.querySelector('.stop').onclick = () => { d.close(); stop().catch(fail); };
+};
+$('b-safety').onclick = safety;
+$('b-map').onclick = mapMenu;
+$('b-locate').onclick = () => { follow = true; if (!rec.here) watch(); drawHere(); };
+$('b-dim').onclick = dim;
+let hold;
+$('b-undim').onpointerdown = e => { e.currentTarget.classList.add('hold'); hold = setTimeout(undim, 1200); };
+for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) $('b-undim').addEventListener(ev, e => { e.currentTarget.classList.remove('hold'); clearTimeout(hold); });
+$('b-undim').oncontextmenu = e => e.preventDefault();
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
+paint();
+watch();
+store.get('guide').then(g => { guide = g ?? null; drawTrack(); notice(); }, () => {});
+initMap().catch(console.error);
+// 갑자기 닫힌 기록이 있으면 버리지 않고 물어본다.
+store.list().then(async all => {
+  const a = all.find(x => !x.end);
+  if (!a) return;
+  const pts = await store.points(a.id);
+  const d = sheet(html`<h2>끝나지 않은 기록이 있습니다</h2><p>${date(a.start)} ${clock(a.start)}에 시작한 ${SPORTS[a.sport].title} 기록입니다. 위치 ${pts.length}개가 남아 있습니다.</p><div class="menu"><button class="primary" data-b="go">이어서 기록</button><button data-b="end">여기까지 저장</button></div>`, '나중에');
+  d.querySelector('[data-b=go]').onclick = () => { d.close(); begin(a, pts); };
+  d.querySelector('[data-b=end]').onclick = () => { d.close(); finish(a, pts).catch(fail); };
+}).catch(fail);
