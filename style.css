@@ -8,6 +8,8 @@ button { border: 0; border-radius: 14px; background: var(--line); padding: 12px 
 button:active { opacity: .7; } button:disabled { opacity: .45; }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid var(--hot); outline-offset: 2px; }
 .primary { background: var(--hot); color: #1c0c02; } .stop { background: var(--red); color: #fff; } .danger { color: #ff8f8f; }
+.link { width: 100%; background: none; color: var(--sub); font-size: 14px; font-weight: 400; margin-bottom: -8px; text-decoration: underline; }
+a.btn { display: block; text-align: center; background: var(--hot); color: #1c0c02; border-radius: 14px; padding: 13px; font-weight: 700; text-decoration: none; margin: 14px 0 8px; }
 .big { width: 100%; font-size: 20px; min-height: 60px; }
 .view { flex: 1; min-height: 0; position: relative; }
 .scroll { overflow-y: auto; -webkit-overflow-scrolling: touch; padding: calc(env(safe-area-inset-top) + 16px) 16px 32px; }

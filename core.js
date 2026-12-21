@@ -197,24 +197,41 @@ export function weekStart(ms) {
 
 const TYPES = [[/hik|등산|mountain/i, 'hike'], [/rid|bik|cycl|자전거/i, 'ride'], [/run|달리기/i, 'run'], [/walk|걷기/i, 'walk']];
 
+/** 시각이 빠진 점은 앞뒤 시각을 거리에 비례해 나눈다. 앞뒤 어느 쪽이든 시각이 없으면 버린다. */
+export function fillTimes(points) {
+  const out = [];
+  let wait = [];
+  for (const p of points) {
+    if (!p.t) { if (out.length) wait.push(p); continue; }
+    if (wait.length) {
+      const a = out.at(-1), chain = [a, ...wait, p], d = [0];
+      for (let i = 1; i < chain.length; i++) d.push(d[i - 1] + haversine(chain[i - 1].lat, chain[i - 1].lon, chain[i].lat, chain[i].lon));
+      wait.forEach((q, i) => out.push({ ...q, t: Math.round(a.t + (p.t - a.t) * (d.at(-1) ? d[i + 1] / d.at(-1) : (i + 1) / d.length)) }));
+      wait = [];
+    }
+    out.push(p);
+  }
+  return out;
+}
+
 /** 브라우저의 DOMParser를 넘겨받는다. */
 export function parseGpx(text, Parser = globalThis.DOMParser) {
   const doc = new Parser().parseFromString(text, 'application/xml');
   const els = (root, tag) => [...root.getElementsByTagName(tag)], first = (root, tag) => els(root, tag)[0]?.textContent.trim();
   const points = [];
-  let hasTime = true, segs = els(doc, 'trkseg');
+  let segs = els(doc, 'trkseg');
   if (!segs.length) segs = els(doc, 'rte');
   segs.forEach((s, seg) => {
     for (const p of [...els(s, 'trkpt'), ...els(s, 'rtept')]) {
       const lat = parseFloat(p.getAttribute('lat')), lon = parseFloat(p.getAttribute('lon')), t = Date.parse(first(p, 'time') ?? ''), ele = parseFloat(first(p, 'ele'));
       if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) continue;
-      if (Number.isNaN(t)) hasTime = false;
       points.push({ t: t || 0, lat, lon, ele: Number.isNaN(ele) ? null : ele, acc: 5, spd: -1, seg });
     }
   });
   if (points.length < 2) throw new Error('경로가 들어 있는 GPX 파일이 아닙니다.');
+  const timed = fillTimes(points), hasTime = timed.length > 1;
   const trk = els(doc, 'trk')[0] ?? els(doc, 'rte')[0], type = trk && first(trk, 'type');
-  return { name: trk && first(trk, 'name'), sport: TYPES.find(([re]) => re.test(type ?? ''))?.[1], points, hasTime };
+  return { name: trk && first(trk, 'name'), sport: TYPES.find(([re]) => re.test(type ?? ''))?.[1], points: hasTime ? timed : points, hasTime };
 }
 
 export function encodeGpx(name, sport, points) {

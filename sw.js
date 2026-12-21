@@ -1,6 +1,6 @@
 // 통신이 없어도 앱이 열리고, 한 번 본 지도는 다시 보이게 한다.
 // SHELL은 web-test/release.mjs가 파일 내용으로 만든다. 바뀌면 모든 파일을 한꺼번에 새로 받으므로 옛 파일과 섞이지 않는다.
-const SHELL = 'shell-0237ca91dc', MAP = 'map-1', EARTH = 'earth-1';
+const SHELL = 'shell-f2708c1455', MAP = 'map-1', EARTH = 'earth-1';
 const FILES = ['./', 'style.css', 'app.js', 'core.js', 'store.js', 'video.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png',
   'vendor/maplibre-gl.mjs', 'vendor/maplibre-gl-worker.mjs', 'vendor/maplibre-gl.css', 'vendor/flyover.js'];
 const LIMIT = { [MAP]: 6000, [EARTH]: 1500 };

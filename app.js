@@ -480,7 +480,7 @@ async function importGpx(files) {
       known.add(start); ok++;
     } catch (e) { bad.push(`${f.name}: ${e.message}`); }
   }
-  await renderList();
+  await tab('list');
   sheet(html`<h2>가져오기 결과</h2><p>${ok}개를 가져왔습니다.${dup ? ` ${dup}개는 이미 있습니다.` : ''}</p>${raw(bad.map(b => html`<p class="note bad">${b}</p>`).join(''))}<p class="sub">종목이 다르면 기록을 열어 편집에서 바꾸세요.</p>`);
 }
 
@@ -558,6 +558,14 @@ $('b-safety').onclick = safety;
 $('b-map').onclick = mapMenu;
 $('b-locate').onclick = () => { follow = true; if (!rec.here) watch(); drawHere(); };
 $('b-dim').onclick = dim;
+// 아이폰은 화면이 꺼지면 웹페이지의 GPS를 끈다(WebKit GeolocationController). 그래서 무료 앱의 기록을 받아 쓴다.
+$('b-off').onclick = () => {
+  const d = sheet(`<h2>화면을 끄고 기록하기</h2><p>아이폰은 화면이 꺼지면 웹앱의 GPS를 끕니다. 무료 앱 OpenHikes로 기록하고 결과를 여기로 가져오세요.</p>
+    <a class="btn" href="https://apps.apple.com/kr/app/openhikes/id6787467479" target="_blank" rel="noopener">1. OpenHikes 받기</a>
+    <p>2. OpenHikes에서 기록을 시작하고 화면을 끕니다.</p><p>3. 끝나면 기록을 GPX로 내보내 「파일에 저장」합니다.</p>
+    <p>4. 아래 단추로 그 파일을 고르면 통계, 배지, 3D 영상에 쓰입니다.</p><div class="menu"><button data-a="gpx">GPX 파일 가져오기</button></div>`);
+  d.querySelector('[data-a=gpx]').onclick = () => { d.close(); $('f-gpx').click(); };
+};
 let hold;
 $('b-undim').onpointerdown = e => { e.currentTarget.classList.add('hold'); hold = setTimeout(undim, 1200); };
 for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) $('b-undim').addEventListener(ev, e => { e.currentTarget.classList.remove('hold'); clearTimeout(hold); });
