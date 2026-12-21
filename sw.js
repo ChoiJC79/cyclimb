@@ -1,14 +1,29 @@
 // 통신이 없어도 앱이 열리고, 한 번 본 지도는 다시 보이게 한다.
 // SHELL은 web-test/release.mjs가 파일 내용으로 만든다. 바뀌면 모든 파일을 한꺼번에 새로 받으므로 옛 파일과 섞이지 않는다.
-const SHELL = 'shell-b208479fa7', MAP = 'map-1', EARTH = 'earth-2';
-const FILES = ['./', 'style.css', 'app.js', 'core.js', 'store.js', 'video.js', 'icons.js', 'medal.js', 'medal-art.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png',
+const SHELL = 'shell-6d7aeb9544', MAP = 'map-1', EARTH = 'earth-2';
+const FILES = ['./', 'style.css', 'app.js', 'core.js', 'courses.js', 'store.js', 'video.js', 'icons.js', 'medal.js', 'medal-art.js', 'medal-course-art.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png',
   'vendor/maplibre-gl.mjs', 'vendor/maplibre-gl-worker.mjs', 'vendor/maplibre-gl.css', 'vendor/flyover.js', 'vendor/three.js', 'vendor/wanted-display.woff2', 'vendor/wanted-text.woff2',
-  'medals/all4.webp', 'medals/b100.webp', 'medals/b200.webp', 'medals/b30.webp', 'medals/d100.webp', 'medals/d1000.webp', 'medals/d400.webp',
-  'medals/d50.webp', 'medals/d633.webp', 'medals/first.webp', 'medals/g1000.webp', 'medals/g500.webp', 'medals/h10.webp', 'medals/h20.webp',
-  'medals/m100.webp', 'medals/n10.webp', 'medals/n100.webp', 'medals/newyear.webp', 'medals/night.webp', 'medals/r10.webp', 'medals/r21.webp',
-  'medals/r42.webp', 'medals/r5.webp', 'medals/s12.webp', 'medals/s26.webp', 'medals/s4.webp', 'medals/s52.webp', 'medals/seasons.webp',
-  'medals/sunrise.webp', 'medals/sunset.webp', 'medals/t1000.webp', 'medals/t1500.webp', 'medals/t1900.webp', 'medals/u1947.webp', 'medals/u2744.webp',
-  'medals/u8849.webp', 'medals/w10.webp'];
+  'medals/all4.webp', 'medals/aug15.webp', 'medals/b100.webp', 'medals/b150.webp', 'medals/b200.webp', 'medals/b30.webp', 'medals/b300.webp',
+  'medals/b50.webp', 'medals/big3.webp', 'medals/bn50.webp', 'medals/bu1000.webp', 'medals/bu2000.webp', 'medals/c-ansan.webp', 'medals/c-ara.webp',
+  'medals/c-baegun.webp', 'medals/c-bomun.webp', 'medals/c-bukhan.webp', 'medals/c-chiak.webp', 'medals/c-daecheong.webp', 'medals/c-deogyu.webp',
+  'medals/c-dobong.webp', 'medals/c-dulle3.webp', 'medals/c-ganwol.webp', 'medals/c-gatbawi.webp', 'medals/c-gaya.webp', 'medals/c-geum.webp',
+  'medals/c-geumjeong.webp', 'medals/c-gwanak.webp', 'medals/c-gwaneum.webp', 'medals/c-gyejok.webp', 'medals/c-gyeongpo.webp', 'medals/c-gyeryong.webp',
+  'medals/c-halla.webp', 'medals/c-hangang.webp', 'medals/c-hanyang.webp', 'medals/c-heart.webp', 'medals/c-igidae.webp', 'medals/c-ilsan.webp',
+  'medals/c-inwang.webp', 'medals/c-jeju.webp', 'medals/c-jiri.webp', 'medals/c-mani.webp', 'medals/c-mudeung.webp', 'medals/c-namhan.webp',
+  'medals/c-namsan.webp', 'medals/c-nogodan.webp', 'medals/c-ocheon.webp', 'medals/c-odae.webp', 'medals/c-olle1.webp', 'medals/c-olle19.webp',
+  'medals/c-olle7.webp', 'medals/c-seokchon.webp', 'medals/c-seomjin.webp', 'medals/c-sobaek.webp', 'medals/c-songni.webp', 'medals/c-taebaek.webp',
+  'medals/c-uiam.webp', 'medals/c-ulsan.webp', 'medals/c-wolchul.webp', 'medals/c-yeongsan.webp', 'medals/c-yeongsil.webp', 'medals/c-yeouido.webp',
+  'medals/c1.webp', 'medals/c10.webp', 'medals/c25.webp', 'medals/c5.webp', 'medals/c50.webp', 'medals/d100.webp', 'medals/d1000.webp', 'medals/d200.webp',
+  'medals/d2000.webp', 'medals/d400.webp', 'medals/d40075.webp', 'medals/d50.webp', 'medals/d5000.webp', 'medals/d633.webp', 'medals/day3.webp',
+  'medals/day30.webp', 'medals/day7.webp', 'medals/first.webp', 'medals/g1000.webp', 'medals/g1500.webp', 'medals/g500.webp', 'medals/h10.webp',
+  'medals/h20.webp', 'medals/h30.webp', 'medals/hn10.webp', 'medals/hn100.webp', 'medals/hn50.webp', 'medals/leap.webp', 'medals/m100.webp',
+  'medals/m200.webp', 'medals/m300.webp', 'medals/mar1.webp', 'medals/months12.webp', 'medals/moon.webp', 'medals/n10.webp', 'medals/n100.webp',
+  'medals/n200.webp', 'medals/n25.webp', 'medals/n365.webp', 'medals/n50.webp', 'medals/newyear.webp', 'medals/night.webp', 'medals/oct9.webp',
+  'medals/r10.webp', 'medals/r15.webp', 'medals/r21.webp', 'medals/r3.webp', 'medals/r30.webp', 'medals/r42.webp', 'medals/r5.webp', 'medals/rn50.webp',
+  'medals/s104.webp', 'medals/s12.webp', 'medals/s26.webp', 'medals/s4.webp', 'medals/s52.webp', 'medals/seasons.webp', 'medals/sunrise.webp',
+  'medals/sunset.webp', 'medals/t1000.webp', 'medals/t1500.webp', 'medals/t1900.webp', 'medals/t500.webp', 'medals/u100000.webp', 'medals/u1947.webp',
+  'medals/u20000.webp', 'medals/u2744.webp', 'medals/u4808.webp', 'medals/u5895.webp', 'medals/u8849.webp', 'medals/w10.webp', 'medals/w20.webp',
+  'medals/w30.webp', 'medals/w5.webp', 'medals/week7.webp', 'medals/wn50.webp', 'medals/xmas.webp', 'medals/y1000.webp'];
 const LIMIT = { [MAP]: 6000, [EARTH]: 1500 };
 
 self.addEventListener('install', e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));

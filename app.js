@@ -2,6 +2,7 @@ import * as maplibregl from './vendor/maplibre-gl.mjs';
 import * as core from './core.js';
 import * as store from './store.js';
 import { icon } from './icons.js';
+import { COURSE_VER } from './courses.js';
 const { SPORTS, analyze, km, duration, pace, date, clock } = core;
 
 const $ = id => document.getElementById(id);
@@ -108,7 +109,7 @@ async function stop() {
 }
 
 async function finish(a, pts) {
-  const an = analyze(pts, a.sport), before = await store.list();
+  const an = analyze(pts, a.sport), before = await activities();
   if (!(an.distance > 0)) {
     await store.remove(a.id);
     return sheet('<h2>저장하지 않았습니다</h2><p>이동한 거리가 없습니다.</p>');
@@ -120,7 +121,7 @@ async function finish(a, pts) {
   await store.add(a, pts.filter(p => !have.has(p.t)));
   await tab('list');
   await open(a.id);
-  const won = newMedals(before, await store.list());
+  const won = newMedals(before, await activities());
   if (won.length) medal(won);
 }
 
@@ -289,20 +290,103 @@ function mapMenu() {
   };
 }
 
-/** 보이는 지역의 지도 조각을 미리 받는다. 보관은 sw.js가 한다. */
-async function saveArea(say) {
+/** 보이는 지역이나 코스 둘레의 지도 조각을 미리 받는다. 보관은 sw.js가 한다. */
+async function saveArea(say, course) {
   if (!navigator.serviceWorker?.controller) throw new Error('앱을 한 번 닫았다가 다시 열어 주세요.');
   const src = Object.values((await mapStyle()).sources).find(s => s.type === 'vector');
   if (!src) throw new Error('지도 서버에 연결하지 못했습니다. 통신을 확인하고 다시 눌러 주세요.');
-  const tpl = src.tiles?.[0] ?? (await (await fetch(src.url)).json()).tiles[0], b = map.getBounds(), urls = [];
+  const tpl = src.tiles?.[0] ?? (await (await fetch(src.url)).json()).tiles[0], tiles = new Set();
   const x = (lon, z) => Math.floor((lon + 180) / 360 * 2 ** z), y = (lat, z) => Math.floor((1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * 2 ** z);
-  for (let z = 6; z <= 14; z++) for (let i = x(b.getWest(), z); i <= x(b.getEast(), z); i++) for (let j = y(b.getNorth(), z); j <= y(b.getSouth(), z); j++) urls.push(tpl.replace('{z}', z).replace('{x}', i).replace('{y}', j));
-  if (urls.length > 500) throw new Error('지역이 너무 넓습니다. 산 하나가 보일 만큼 확대해 주세요.');
+  const add = (w, s, e, n) => { for (let z = 6; z <= 14; z++) for (let i = x(w, z); i <= x(e, z); i++) for (let j = y(n, z); j <= y(s, z); j++) tiles.add(`${z}/${i}/${j}`); };
+  if (course) for (const p of core.spread(course.pts, Math.ceil(course.m / 400) + 1)) add(p.lon - 0.008, p.lat - 0.006, p.lon + 0.008, p.lat + 0.006);
+  else { const b = map.getBounds(); add(b.getWest(), b.getSouth(), b.getEast(), b.getNorth()); }
+  if (tiles.size > (course ? 1500 : 500)) throw new Error('지역이 너무 넓습니다. 산 하나가 보일 만큼 확대해 주세요.');
+  const urls = [...tiles].map(t => { const [z, i, j] = t.split('/'); return tpl.replace('{z}', z).replace('{x}', i).replace('{y}', j); }), all = urls.length;
   let n = 0, bad = 0;
-  const work = async () => { for (let u; (u = urls.pop());) { await fetch(u).then(r => { if (!r.ok && r.status !== 204) bad++; return r.arrayBuffer(); }).catch(() => bad++); say(`${++n}개 받는 중`); } };
+  const work = async () => { for (let u; (u = urls.pop());) { await fetch(u).then(r => { if (!r.ok && r.status !== 204) bad++; return r.arrayBuffer(); }).catch(() => bad++); say(`${all}개 중 ${++n}개 받는 중`); } };
   await Promise.all([work(), work(), work(), work()]);
   if (bad) throw new Error(`${bad}개를 받지 못했습니다. 다시 눌러 주세요.`);
   return `저장했습니다. 지도 조각 ${n}개입니다.`;
+}
+
+// ── 추천 코스
+
+const filter = { sport: '', area: '' };
+const AREAS = ['서울·경기', '강원', '충청', '전라', '경상', '제주'];
+const hours = h => { const m = h < 1 ? Math.max(10, Math.round(h * 6) * 10) : Math.round(h * 2) * 30; return m < 60 ? `${m}분` : `${Math.floor(m / 60)}시간${m % 60 ? ' 30분' : ''}`; };
+const shortKm = m => (m / 1000).toFixed(m < 1e5 ? 1 : 0);
+const away = c => rec.here && core.haversine(rec.here.lat, rec.here.lon, c.pts[0].lat, c.pts[0].lon);
+/** 코스 고도로 그린 능선. 하늘은 등산 해돋이, 달리기 해넘이, 나머지는 낮이다. */
+function courseRidge(c, H) {
+  const p = c.pts[0], s = core.sunTimes(p.lat, p.lon, Date.now());
+  return ridge({ start: { hike: s.rise, run: s.set, walk: s.rise + 13e6, ride: s.set - 13e6 }[c.sport] + core.courses().indexOf(c), summary: { prof: c.prof, lat: p.lat, lon: p.lon } }, H);
+}
+
+async function renderCourses() {
+  closeDetail();
+  const all = await activities(), got = Object.fromEntries(core.badges(all).map(b => [b.id, b])), v = $('view-course');
+  const list = core.courses().filter(c => (!filter.sport || c.sport === filter.sport) && (!filter.area || c.area === filter.area));
+  if (rec.here) list.sort((a, b) => away(a) - away(b));
+  const done = core.courses().filter(c => got[`c-${c.id}`].earned).length;
+  const card = c => { const b = got[`c-${c.id}`]; return html`<button class="item course" data-id="${c.id}">${raw(courseRidge(c, 104))}<span class="tag">${raw(icon(c.sport))}</span><img src="medals/c-${c.id}.webp" alt="" loading="lazy"><span class="in"><b>${c.name}</b><small>${c.from}${c.loop ? '에서 한 바퀴' : `에서 ${c.to}까지`}</small><span class="nums"><span>${shortKm(c.m)}km</span><span>상승 ${c.up}m</span><span>${hours(c.hours)}</span></span><small>${core.LEVELS[c.level]}${rec.here ? `, 출발점까지 ${shortKm(away(c))}km` : ''}${b.earned ? `, ${date(b.earned)} 완주` : ''}</small>${raw(!b.earned && b.progress > 0 ? html`<progress value="${b.progress}" aria-label="진행 정도"></progress>` : '')}</span></button>`; };
+  v.innerHTML = html`<div class="head"><h1>추천 코스</h1><span class="sub">완주 ${done}/${core.courses().length}</span></div>
+    <div class="chips" role="group" aria-label="종목">${raw(html`<button data-sport="" aria-pressed="${!filter.sport}">전체</button>` + Object.entries(SPORTS).map(([k, s]) => html`<button data-sport="${k}" aria-pressed="${filter.sport === k}">${s.title}</button>`).join(''))}</div>
+    <div class="chips" role="group" aria-label="지역">${raw(['', ...AREAS].map(a => html`<button data-area="${a}" aria-pressed="${filter.area === a}">${a || '모든 지역'}</button>`).join(''))}</div>
+    <p class="sub">${list.length}개${rec.here ? ', 내 위치에서 가까운 순' : ''}</p>${raw(list.map(card).join('') || '<p class="empty">이 지역에는 아직 이 종목의 코스가 없습니다. 다른 지역을 골라 보세요.</p>')}`;
+}
+let courseTop = 0;
+$('view-course').addEventListener('click', e => {
+  const b = e.target.closest('button'), v = $('view-course');
+  if (b?.dataset.sport !== undefined) { filter.sport = b.dataset.sport; renderCourses().catch(fail); }
+  else if (b?.dataset.area !== undefined) { filter.area = b.dataset.area; const x = b.parentNode.scrollLeft; renderCourses().then(() => { v.querySelectorAll('.chips')[1].scrollLeft = x; }, fail); }
+  else if (b?.dataset.id) { courseTop = v.scrollTop; openCourse(b.dataset.id).catch(fail); }
+});
+
+async function openCourse(id) {
+  closeDetail();
+  const c = core.courses().find(x => x.id === id), all = await activities(), b = core.badges(all).find(x => x.id === `c-${id}`), v = $('view-course'), here = away(c), me = current = {};
+  const p = c.pts[0], pct = Math.floor(b.progress * 100);
+  v.innerHTML = html`<div class="top">${raw(courseRidge(c, 210))}<button class="round" data-b="back" aria-label="코스 목록으로">${raw(icon('back'))}</button></div>
+    <h1>${c.name}</h1><p class="sub" style="margin-top:0">${c.area} ${SPORTS[c.sport].title}, ${c.from}${c.loop ? '에서 한 바퀴' : `에서 ${c.to}까지`}</p>
+    <p>${c.text}</p>${raw(c.warn ? html`<p class="note">${c.warn}</p>` : '')}
+    <div class="box" id="c-map"></div>
+    <div class="row"><button class="primary" data-b="follow">${raw(icon('path'))}따라가기</button><button data-b="save">${raw(icon('save'))}지도 저장</button></div><p id="c-out" class="sub" role="status">${b.progress > 0 ? '초록 선은 이미 지나간 구간입니다.' : ''}</p>
+    <h2>코스 정보</h2><div class="white"><div class="hero" style="font-size:64px;margin-bottom:16px">${shortKm(c.m)}<i>km</i></div><div class="grid">${raw(stat('누적 상승', c.up, 'm') + stat('예상 시간', hours(c.hours)) + stat('어려움', core.LEVELS[c.level]) + stat('최저 고도', c.lo, 'm') + stat('최고 고도', c.top, 'm') + (here ? stat('출발점까지', shortKm(here), 'km') : ''))}</div>
+    <p class="sub">${c.loop || c.sport === 'ride' ? '' : '거리와 시간은 편도입니다. 돌아오는 길은 따로 잡으세요. '}예상 시간은 거리와 상승으로 계산했고 쉬는 시간은 빠져 있습니다.</p></div>
+    <a class="set white" href="https://maps.apple.com/?daddr=${p.lat.toFixed(5)},${p.lon.toFixed(5)}" target="_blank" rel="noopener">출발점까지 길 찾기${raw(icon('next'))}</a>
+    <h2>고도</h2><div class="white">${raw(chart(c.prof, c.lo, c.top))}<p class="sub">지형 자료로 계산한 값이라 뾰족한 정상은 실제 높이보다 낮게 나옵니다.</p></div>
+    <h2>완주 메달</h2><button class="soon" data-b="medal"><img class="${b.earned ? '' : 'dim'}" src="medals/${b.id}.webp" alt=""><span><b>${b.earned ? `${date(b.earned)} 완주` : pct ? `${pct}% 지났습니다` : '아직 가지 않은 길입니다'}</b><span class="sub">${b.earned ? '메달을 눌러 자세히 보세요.' : '코스의 90%를 지나면 받습니다. 여러 날에 나누어 가도 되고 방향은 상관없습니다.'}</span>${raw(b.earned ? '' : html`<progress value="${b.progress}" aria-label="진행 정도"></progress>`)}</span></button>
+    <p class="sub">길은 OpenStreetMap 기여자의 자료이고 실제와 다를 수 있습니다. 공사, 산불조심기간, 날씨로 막힌 곳이 있는지 출발 전에 확인하세요.${c.sport === 'hike' ? ' 국립공원 통제와 예약은 국립공원공단 누리집에 나옵니다.' : ''}</p>`;
+  v.scrollTop = 0;
+  const on = (k, f) => { v.querySelector(`[data-b=${k}]`).onclick = f; };
+  on('back', () => renderCourses().then(() => { v.scrollTop = courseTop; }, fail));
+  on('medal', () => medal([b]).catch(fail));
+  on('save', async ({ currentTarget: x }) => {
+    x.disabled = true;
+    const say = t => { if (current === me) $('c-out').textContent = t; };
+    try { say(await saveArea(say, c)); } catch (e) { say(`저장하지 못했습니다. ${e.message}`); }
+    x.disabled = false;
+  });
+  on('follow', () => (async () => {
+    await setGuide({ name: c.name, points: c.pts });
+    sport = c.sport; setting('sport', sport); paint();
+    follow = false;
+    await tab('record');
+    const box = new maplibregl.LngLatBounds(); c.pts.forEach(q => box.extend([q.lon, q.lat]));
+    map?.resize(); map?.fitBounds(box, { padding: { top: 90, left: 40, right: 40, bottom: 330 }, duration: 0 });
+  })().catch(fail));
+  const style = await mapStyle();
+  if (current !== me) return;
+  const box = new maplibregl.LngLatBounds(), seen = new Set(); c.pts.forEach(q => box.extend([q.lon, q.lat])); all.forEach(a => core.walked(c, a, seen));
+  const m = me.map = new maplibregl.Map({ container: 'c-map', style, bounds: box, fitBoundsOptions: { padding: 36 }, attributionControl: { compact: true }, dragRotate: false });
+  m.on('load', () => {
+    addLine(m, 'guide', '#f2571d', 5); m.getSource('guide').setData(line(c.pts));
+    // 이미 지나간 구간은 초록으로 덧그린다.
+    addLine(m, 'done', '#129a6e', 5); m.getSource('done').setData(line(c.marks.map((q, i) => ({ ...q, i })).filter(q => seen.has(q.i)).reduce((o, q) => { o.push({ ...q, seg: o.length && o.at(-1).i === q.i - 1 ? o.at(-1).seg : q.i }); return o; }, [])));
+    const dot = document.createElement('div'); dot.className = 'startdot'; dot.textContent = '출발';
+    new maplibregl.Marker({ element: dot, anchor: 'bottom' }).setLngLat([p.lon, p.lat]).addTo(m);
+    foldCredit('c-map');
+  });
 }
 
 // ── 활동
@@ -331,12 +415,17 @@ function ridge(a, H) {
   return `<svg class="ridge" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><linearGradient id="${id}" x2="0" y2="1"><stop stop-color="${top}"/><stop offset=".8" stop-color="${low}"/></linearGradient><path fill="url(#${id})" d="M0 0H${W}V${H}H0Z"/>${stars}<circle cx="${x}" cy="${y}" r="${H * 0.2}" fill="#fff" opacity=".16"/><circle cx="${x}" cy="${y}" r="${H * 0.11}" fill="${when === 'night' ? '#f4f0dc' : when === 'day' ? '#fff8dc' : '#ffe2a8'}"/>${lines.map((d, i) => `<path fill="${tone[i]}" d="M0 ${H}L${d}L${W} ${H}Z"/>`).join('')}<path d="M${lines[3]}" fill="none" stroke="#ff7a3d" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>`;
 }
 
+/** 끝난 기록. 요약에 새로 생긴 항목이 없는 예전 기록은 처음 한 번만 다시 계산해 둔다. */
+async function activities() {
+  const all = (await store.list()).filter(a => a.end);
+  for (const a of all) if (a.summary.ver !== COURSE_VER) { a.summary = core.summarize(analyze(await store.points(a.id), a.sport)); await store.put(a); }
+  return all;
+}
+
 async function renderList() {
   closeDetail();
-  const all = (await store.list()).filter(a => a.end), months = {};
+  const all = await activities(), months = {};
   for (const a of all) (months[`m${core.monthKey(a.start)}`] ??= []).push(a);
-  // 고도 모양이 없던 예전 기록은 처음 한 번만 계산해 둔다.
-  for (const a of all) if (!a.summary.prof) { a.summary = core.summarize(analyze(await store.points(a.id), a.sport)); await store.put(a); }
   const card = a => html`<button class="item" data-id="${a.id}">${raw(ridge(a, 118))}<span class="tag">${raw(icon(a.sport))}</span><span class="in"><b>${a.name}</b><small>${date(a.start)} ${clock(a.start)} ${SPORTS[a.sport].title}</small><span class="nums"><span>${km(a.summary.distance)}km</span><span>${duration(a.summary.moving)}</span><span>상승 ${Math.round(a.summary.gain)}m</span></span></span></button>`;
   $('view-list').innerHTML = html`<div class="head"><h1>활동</h1><button data-a="more">${raw(icon('import'))}가져오기·백업</button></div>${raw(all.length ? Object.values(months).map(m => html`<div class="month"><h2>${new Date(m[0].start).getFullYear()}년 ${new Date(m[0].start).getMonth() + 1}월</h2><span class="sub">${m.length}회 ${km(m.reduce((t, a) => t + a.summary.distance, 0))}km</span></div>${raw(m.map(card).join(''))}`).join('')
     : '<div class="empty"><img class="off" src="medals/first.webp" alt=""><h2>첫 기록을 만들어 보세요</h2><p>기록 화면에서 시작하거나 예전 운동의 GPX 파일을 가져오면 됩니다.</p></div>')}`;
@@ -365,7 +454,7 @@ async function open(id) {
     <div class="row"><button class="primary" data-b="video">${raw(icon('film'))}3D 영상</button><button data-b="gpx">${raw(icon('share'))}GPX 보내기</button></div>
     <h2>요약</h2><div class="white"><div class="hero" style="font-size:64px;margin-bottom:16px">${km(an.distance)}<i>km</i></div><div class="grid">${raw(stat('이동 시간', duration(an.moving)) + stat('전체 시간', duration(an.elapsed)) + stat('평균', avg, u1) + stat('최고', top, u2) + stat('최고 고도', Math.round(an.top), 'm') + stat('누적 상승', Math.round(an.gain), 'm') + stat('누적 하강', Math.round(an.loss), 'm') + stat('최저 고도', Math.round(an.ele.reduce((x, y) => Math.min(x, y))), 'm'))}</div></div>
     ${raw(a.lost ? html`<p class="note" style="margin-top:14px">화면이 꺼지거나 다른 앱을 쓰는 동안 ${duration(a.lost / 1000)}이 기록되지 않았습니다. 그동안의 거리는 빠져 있습니다.</p>` : '')}
-    <h2>고도</h2><div class="white">${raw(chart(an))}</div>
+    <h2>고도</h2><div class="white">${raw(chart(Array.from({ length: 201 }, (_, i) => core.at(an, an.distance * i / 200).ele), an.ele.reduce((a, b) => Math.min(a, b)), an.top))}</div>
     <h2>구간</h2><div class="white"><table>${raw(an.splits.map((s, i) => { const v = s.seconds > 0 ? s.meters / s.seconds : 0, [p, u] = pace(v, a.sport), f = v / fast; return html`<tr class="${f === 1 && an.splits.length > 1 ? 'fast' : ''}"><td>${s.meters >= 990 ? `${i + 1}km` : `${Math.round(s.meters)}m`}</td><td class="bar"><i style="width:${(f * 100).toFixed(0)}%"></i></td><td>${p}${u}</td><td>↑${Math.round(s.gain)}m</td></tr>`; }).join(''))}</table></div>`;
   v.querySelector('[data-b=back]').onclick = () => renderList().catch(fail);
   v.querySelector('[data-b=edit]').onclick = edit;
@@ -379,10 +468,9 @@ async function open(id) {
   m.on('load', () => { addLine(m, 'track', '#f2571d', 6); m.getSource('track').setData(line(an.points)); foldCredit('d-map'); });
 }
 
-function chart(an) {
-  const W = 600, H = 150, lo = an.ele.reduce((a, b) => Math.min(a, b)), hi = Math.max(lo + 30, an.top), P = [];
-  for (let i = 0; i <= 200; i++) P.push(`${(W * i / 200).toFixed(1)},${(H - 10 - (H - 40) * (core.at(an, an.distance * i / 200).ele - lo) / (hi - lo)).toFixed(1)}`);
-  return html`<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="고도 ${Math.round(lo)}m에서 ${Math.round(an.top)}m"><polygon points="0,${H} ${P.join(' ')} ${W},${H}" fill="#8fb0b355"/><polyline points="${P.join(' ')}" fill="none" stroke="#f2571d" stroke-width="3" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg><p class="sub">최저 ${Math.round(lo)}m, 최고 ${Math.round(an.top)}m</p>`;
+function chart(v, lo, top) {
+  const W = 600, H = 150, hi = Math.max(lo + 30, top), n = v.length - 1, P = v.map((e, i) => `${(W * i / n).toFixed(1)},${(H - 10 - (H - 40) * (e - lo) / (hi - lo)).toFixed(1)}`);
+  return html`<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="고도 ${Math.round(lo)}m에서 ${Math.round(top)}m"><polygon points="0,${H} ${P.join(' ')} ${W},${H}" fill="#8fb0b355"/><polyline points="${P.join(' ')}" fill="none" stroke="#f2571d" stroke-width="3" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg><p class="sub">최저 ${Math.round(lo)}m, 최고 ${Math.round(top)}m</p>`;
 }
 
 function edit() {
@@ -496,7 +584,7 @@ async function video() {
 // ── 가져오기와 백업
 
 async function importGpx(files) {
-  const before = await store.list(), known = new Set(before.map(a => a.start));
+  const before = await activities(), known = new Set(before.map(a => a.start));
   let ok = 0, dup = 0;
   const bad = [];
   for (const f of files) {
@@ -512,7 +600,7 @@ async function importGpx(files) {
     } catch (e) { bad.push(`${f.name}: ${e.message}`); }
   }
   await tab('list');
-  const won = newMedals(before, await store.list());
+  const won = newMedals(before, await activities());
   const d = sheet(html`<h2>가져오기 결과</h2><p>${ok}개를 가져왔습니다.${dup ? ` ${dup}개는 이미 있습니다.` : ''}</p>${raw(bad.map(b => html`<p class="note bad">${b}</p>`).join(''))}${raw(won.length ? html`<div class="got">${raw(won.slice(0, 4).map(b => html`<img src="medals/${b.id}.webp" alt="">`).join(''))}</div><div class="menu"><button class="primary" data-a="won">새 메달 ${won.length}개 보기</button></div>` : '')}<p class="sub">종목이 다르면 기록을 열어 편집에서 바꾸세요.</p>`);
   if (won.length) d.querySelector('[data-a=won]').onclick = () => { d.close(); medal(won); };
 }
@@ -553,6 +641,14 @@ pick('f-guide', async ([f]) => { const g = core.parseGpx(await f.text()); await 
 
 const newMedals = (before, after) => { const had = new Set(core.badges(before).filter(b => b.earned).map(b => b.id)); return core.badges(after).filter(b => b.earned && !had.has(b.id)); };
 
+/** 뒷면에 새길 것. 코스 메달에는 실제 경로를 넣는다. */
+function back(b) {
+  const when = b.earned ? date(b.earned) : '아직 받지 않음', c = b.id.startsWith('c-') && core.courses().find(x => `c-${x.id}` === b.id);
+  if (!c) return { engraved: [[b.title, -14, 26], [when, 20, 19]] };
+  const k = Math.cos(c.pts[0].lat * Math.PI / 180), xs = c.pts.map(p => p.lon * k), ys = c.pts.map(p => p.lat), lo = Math.min(...xs), hi = Math.max(...xs), dn = Math.min(...ys), up = Math.max(...ys), s = Math.min(104 / (hi - lo), 46 / (up - dn));
+  return { engraved: [[c.label, -46, 22], [`${shortKm(c.m)}km`, 35, 16], [when, 52, 13]], route: c.pts.map((_, i) => [(xs[i] - (lo + hi) / 2) * s, ((dn + up) / 2 - ys[i]) * s - 5]) };
+}
+
 /** 메달을 전체 화면에서 3D로 보여 준다. 여러 개면 차례로 넘긴다. */
 async function medal(list, i = 0) {
   const b = list[i], d = $('medal'), still = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -569,7 +665,7 @@ async function medal(list, i = 0) {
   on('flip', () => m?.flip());
   on('share', () => m && canvas.toBlob(x => share(new File([x], `${fileName(b.title)}.png`, { type: 'image/png' })).catch(fail)));
   try {
-    m = await (await import('./medal.js')).showMedal(canvas, b.id, { spin: !still, engraved: [[b.title, -14, 26], [b.earned ? date(b.earned) : '아직 받지 않음', 20, 19]] });
+    m = await (await import('./medal.js')).showMedal(canvas, b.id, { spin: !still, ...back(b) });
     if (!canvas.isConnected) end();
   } catch (e) { console.error(e); if (canvas.isConnected) canvas.outerHTML = html`<img class="flat ${b.earned ? '' : 'off'}" src="medals/${b.id}.webp" alt="${b.title} 메달">`; }
 }
@@ -577,7 +673,7 @@ async function medal(list, i = 0) {
 // ── 통계
 
 async function renderStats() {
-  const all = (await store.list()).filter(a => a.end), now = new Date(), thisWeek = core.weekStart(Date.now());
+  const all = await activities(), now = new Date(), thisWeek = core.weekStart(Date.now());
   const total = from => { const s = all.filter(a => a.start >= from).map(a => a.summary), add = k => s.reduce((t, x) => t + x[k], 0); return { n: s.length, d: km(add('distance')), t: duration(add('moving')), g: Math.round(add('gain')) }; };
   const month = total(new Date(now.getFullYear(), now.getMonth(), 1).getTime()), year = total(new Date(now.getFullYear(), 0, 1).getTime());
   const weeks = Array.from({ length: 12 }, () => 0);
@@ -588,9 +684,9 @@ async function renderStats() {
     <h2>최근 12주</h2><div class="white"><div class="bars" role="img" aria-label="주별 거리 ${weeks.map(w => w.toFixed(1)).join(', ')}km">${raw(weeks.map(w => `<i style="height:${w / most * 100}%"></i>`).join(''))}</div><p class="sub">이번 주 ${weeks[11].toFixed(1)}km, 가장 많은 주 ${Math.max(...weeks).toFixed(1)}km</p></div>
     <h2>${now.getFullYear()}년</h2><div class="white"><div class="grid">${raw(stat('거리', year.d, 'km') + stat('이동 시간', year.t) + stat('누적 상승', year.g, 'm'))}</div></div>
     <h2>메달 ${got}/${bs.length}</h2>${raw(soon ? html`<button class="soon" data-medal="${soon.id}">${raw(img(soon))}<span><span class="sub">곧 받을 메달</span><b>${soon.title}</b>${soon.detail}<progress value="${soon.progress}" aria-label="진행 정도"></progress></span></button>` : '')}
-    ${raw([...new Set(bs.map(b => b.group))].map(g => html`<h3>${g}</h3><div class="medals">${raw(bs.filter(b => b.group === g).map(b => html`<button class="${b.earned ? '' : 'off'}" data-medal="${b.id}">${raw(img(b))}${b.title}${raw(b.earned ? html`<small>${date(b.earned)}</small>` : html`<small>${b.detail}</small>${raw(b.progress > 0 ? html`<progress value="${b.progress}" aria-label="진행 정도"></progress>` : '')}`)}</button>`).join(''))}</div>`).join(''))}
+    ${raw([...new Set(bs.map(b => b.group))].map(g => { const m = bs.filter(b => b.group === g); return html`<details open><summary>${g}<span>${m.filter(b => b.earned).length}/${m.length}</span></summary><div class="medals">${raw(m.map(b => html`<button class="${b.earned ? '' : 'off'}" data-medal="${b.id}">${raw(img(b))}${b.title}${raw(b.earned ? html`<small>${date(b.earned)}</small>` : html`<small>${b.detail}</small>${raw(b.progress > 0 ? html`<progress value="${b.progress}" aria-label="진행 정도"></progress>` : '')}`)}</button>`).join(''))}</div></details>`; }).join(''))}
     <h2>설정</h2><div class="white"><label class="set">1km마다 음성 안내<input type="checkbox" id="s-voice" ${raw(setting('voice') === 'off' ? '' : 'checked')}></label></div>
-    <p class="sub">지도: OpenFreeMap, OpenMapTiles, OpenStreetMap 기여자. 위성사진: <a href="https://cloudless.eox.at" target="_blank" rel="noopener" style="color:inherit">EOxCloudless</a> by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2025), CC BY-NC-SA 4.0. 위성사진이 들어간 영상은 비상업 용도로만 쓸 수 있습니다. <a href="vendor/LICENSES.txt" style="color:inherit">쓰인 프로그램과 라이선스</a></p>`;
+    <p class="sub">지도: OpenFreeMap, OpenMapTiles, OpenStreetMap 기여자. 추천 코스: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener" style="color:inherit">OpenStreetMap 기여자</a>(ODbL 1.0), 경로 계산 BRouter, 고도 Terrain Tiles. 위성사진: <a href="https://cloudless.eox.at" target="_blank" rel="noopener" style="color:inherit">EOxCloudless</a> by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2025), CC BY-NC-SA 4.0. 위성사진이 들어간 영상은 비상업 용도로만 쓸 수 있습니다. <a href="vendor/LICENSES.txt" style="color:inherit">쓰인 프로그램과 라이선스</a></p>`;
   $('s-voice').onchange = e => setting('voice', e.target.checked ? 'on' : 'off');
   $('view-stats').onclick = e => { const id = e.target.closest('[data-medal]')?.dataset.medal; if (id) medal([bs.find(b => b.id === id)]).catch(fail); };
 }
@@ -598,10 +694,11 @@ async function renderStats() {
 // ── 시작
 
 async function tab(name) {
-  for (const t of ['record', 'list', 'stats']) $(`view-${t}`).hidden = t !== name;
+  for (const t of ['record', 'course', 'list', 'stats']) $(`view-${t}`).hidden = t !== name;
   for (const b of $('tabs').children) if (b.dataset.tab === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   if (name !== 'list') closeDetail();
   if (name === 'record') { watch(); setTimeout(() => map?.resize()); } else if (rec.state === 'idle') unwatch();
+  if (name === 'course') await renderCourses();
   if (name === 'list') await renderList();
   if (name === 'stats') await renderStats();
 }
@@ -632,7 +729,7 @@ for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) $('b-undim').ad
 $('b-undim').oncontextmenu = e => e.preventDefault();
 
 for (const [id, k, t] of [['b-safety', 'sos', '안전'], ['b-locate', 'locate', ''], ['b-map', 'map', ''], ['b-dim', 'lock', '화면 잠금'], ['b-stop', 'stop', '끝내기']]) $(id).innerHTML = icon(k) + t;
-for (const b of $('tabs').children) b.innerHTML = icon({ record: 'rec', list: 'list', stats: 'stats' }[b.dataset.tab]) + b.textContent;
+for (const b of $('tabs').children) b.innerHTML = icon({ record: 'rec', course: 'path', list: 'list', stats: 'stats' }[b.dataset.tab]) + b.textContent;
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
 paint();

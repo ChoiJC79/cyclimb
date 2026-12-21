@@ -49,7 +49,7 @@ h1 { font: var(--display); font-size: 34px; letter-spacing: -.02em; margin: 0 0 
 .ctl { flex-direction: column; gap: 6px; background: none; padding: 0; font-size: 13px; min-width: 68px; } .ctl .ic { width: 60px; height: 60px; padding: 17px; border-radius: 50%; background: var(--mist); }
 .ctl.main .ic { width: 80px; height: 80px; padding: 23px; color: #fff; background: linear-gradient(#fa6a2f, #dd470d); box-shadow: inset 0 1px #ffffff55, 0 4px 0 #982c04; } #b-stop .ic { color: #fff; background: var(--red); }
 
-#tabs { display: grid; grid-template-columns: repeat(3, 1fr); padding: 6px 10px max(8px, env(safe-area-inset-bottom)); background: #fff; }
+#tabs { display: grid; grid-template-columns: repeat(4, 1fr); padding: 6px 10px max(8px, env(safe-area-inset-bottom)); background: #fff; }
 #tabs button { flex-direction: column; gap: 1px; background: none; color: #5d7a75; font-size: 12px; padding: 4px; border-radius: 14px; } #tabs .ic { width: 28px; height: 28px; } #tabs [aria-current] { color: var(--hot2); }
 
 /* 활동: 내가 지나간 고도로 그린 산 */
@@ -61,16 +61,23 @@ h1 { font: var(--display); font-size: 34px; letter-spacing: -.02em; margin: 0 0 
 .empty { text-align: center; padding: 30px 16px; } .empty img { width: 170px; height: 170px; } .empty p { margin: 8px 0 20px; }
 .top { position: relative; margin: -22px -16px 0; max-width: none; } .top button { position: absolute; top: 14px; left: 14px; } .top button + button { left: auto; right: 14px; }
 .top + h1 { margin: 18px auto 2px; overflow-wrap: anywhere; }
-.box { position: relative; border-radius: 26px; overflow: hidden; background: #fff; } #d-map { height: 300px; margin-top: 16px; }
+.box { position: relative; border-radius: 26px; overflow: hidden; background: #fff; } #d-map, #c-map { height: 300px; margin-top: 16px; }
 .white { background: #fff; border-radius: 26px; padding: 18px; }
 .chart { width: 100%; height: 150px; display: block; }
 table { width: 100%; border-collapse: collapse; font: var(--text); font-size: 15px; font-variant-numeric: tabular-nums; } td { padding: 8px 0; text-align: right; white-space: nowrap; } td:first-child { text-align: left; } td.bar { width: 45%; padding-inline: 12px; } td.bar i { display: block; height: 14px; border-radius: 7px; background: var(--far); min-width: 6px; } tr.fast td.bar i { background: var(--hot); }
+
+/* 추천 코스 */
+.chips { display: flex; gap: 8px; margin: 0 -16px 10px; padding: 2px 16px; overflow-x: auto; scrollbar-width: none; } .chips::-webkit-scrollbar { display: none; } .chips button { flex: none; min-height: 44px; padding: 8px 16px; border-radius: 22px; font-size: 15px; color: var(--sub); } .chips [aria-pressed=true] { background: var(--pine); color: #fff; }
+.course img { position: absolute; top: 46px; right: 12px; width: 104px; height: 104px; filter: drop-shadow(0 4px 8px #0f3d3340); } .course .in b { padding-right: 108px; } .course .in small { display: block; } .course .nums { flex-wrap: wrap; gap: 2px 18px; } .course .in b + small { padding-right: 20px; }
+.startdot { background: var(--pine); color: #fff; font: var(--text); font-size: 12px; padding: 4px 9px; border-radius: 12px; border: 2px solid #fff; box-shadow: 0 1px 5px #0006; }
+a.set { display: flex; justify-content: space-between; align-items: center; min-height: 56px; margin-top: 12px; color: inherit; font: var(--text); text-decoration: none; }
+.soon img.dim { opacity: .55; }
 
 /* 통계 */
 .now { position: relative; margin: -22px -16px 0; max-width: none; padding: 26px 20px 24px; background: var(--pine); color: #fff; } .now h1 { font-size: 21px; margin-bottom: 8px; } .now .hero i, .now .stat small, .now .stat i { color: #b5cfca; } .now .grid { margin-top: 20px; }
 .bars { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; align-items: end; gap: 6px; height: 140px; } .bars i { background: var(--far); border-radius: 7px 7px 3px 3px; min-height: 4px; } .bars i:last-child { background: var(--hot); }
 .soon { display: grid; grid-template-columns: 96px 1fr; gap: 14px; align-items: center; width: 100%; text-align: left; border-radius: 26px; padding: 14px 18px 14px 12px; } .soon img { width: 96px; height: 96px; } .soon b { font: var(--display); font-size: 19px; display: block; }
-h3 { font: var(--text); font-size: 15px; color: var(--sub); margin: 24px 0 8px; }
+#view-stats summary { display: flex; justify-content: space-between; align-items: center; min-height: 48px; margin-top: 14px; font: var(--display); font-size: 17px; list-style: none; cursor: pointer; } #view-stats summary::-webkit-details-marker { display: none; } #view-stats summary span { font: var(--text); font-size: 14px; color: var(--sub); } #view-stats summary span::after { content: ''; display: inline-block; width: 8px; height: 8px; margin: 0 4px 3px 10px; border: solid currentColor; border-width: 0 2.5px 2.5px 0; transform: rotate(45deg); } #view-stats details:not([open]) summary span::after { transform: rotate(-45deg); margin-bottom: 1px; }
 .medals { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 18px 8px; }
 .medals button { flex-direction: column; justify-content: flex-start; gap: 2px; background: none; padding: 0; min-height: 0; font-size: 14px; text-align: center; } .medals img { width: 100%; max-width: 124px; aspect-ratio: 1; } .medals small { color: var(--sub); font: 12.5px/1.4 var(--sys); font-variant-numeric: tabular-nums; }
 img.off, .off img, #medal .off { filter: grayscale(1) contrast(.75) brightness(1.18); opacity: .5; }

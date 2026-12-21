@@ -1,8 +1,10 @@
 // 3D 메달: 금속 테두리, 법랑, 요철, 빛 반사. 그림은 medal-art.js에 있다.
 import * as T from './vendor/three.js';
-import { ART, SHAPES, outline } from './medal-art.js';
+import { ART as BASE, SHAPES, outline } from './medal-art.js';
+import { COURSE_ART } from './medal-course-art.js';
 import { ICONS } from './icons.js';
 
+export const ART = { ...BASE, ...COURSE_ART };
 const METAL = { gold: ['#ffd166', 0.2], silver: ['#f1f5f8', 0.18], bronze: ['#f0a877', 0.22], black: ['#8b98a3', 0.2] };
 const SPAN = 240, TAU = Math.PI * 2;
 
@@ -120,7 +122,7 @@ function studio(renderer) {
   return t;
 }
 
-function build(id, engraved, size) {
+function build(id, engraved, route, size) {
   const [shape, tier, draw] = ART[id], [metal, rough] = METAL[tier], p = new Pen(size, shape, metal), group = new T.Group();
   draw(p);
   const u = size / 1024, wide = blur(height(p.h), size, Math.max(1, Math.round(2 * u))), fine = blur(height(p.g), size, 1), met = p.m.getImageData(0, 0, size, size).data, mix = wide.map((v, i) => v + (met[i * 4 + 2] < 128 ? (fine[i] - 0.5) * 0.1 : 0));
@@ -134,6 +136,8 @@ function build(id, engraved, size) {
   const e = document.createElement('canvas'); e.width = e.height = size; const x = e.getContext('2d', { willReadFrequently: true });
   x.fillStyle = '#808080'; x.fillRect(0, 0, size, size); x.scale(size / SPAN, size / SPAN); x.translate(120, 120); x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = '#1a1a1a'; x.strokeStyle = '#4a4a4a'; x.lineWidth = 2; x.stroke(outline(shape, 18));
   for (const [s, y, z] of engraved) { x.font = `800 ${z}px "Wanted Display", sans-serif`; x.fillText(s, 0, y, 150); }
+  // 코스 메달 뒷면에는 실제 경로를 새긴다.
+  if (route) { x.lineJoin = x.lineCap = 'round'; x.strokeStyle = '#1a1a1a'; x.lineWidth = 3.2; x.beginPath(); route.forEach(([a, b]) => x.lineTo(a, b)); x.stroke(); x.fillStyle = '#1a1a1a'; for (const [a, b] of [route[0], route.at(-1)]) { x.beginPath(); x.arc(a, b, 5, 0, TAU); x.fill(); } }
   const bh = blur(height(x), size, 1); for (let i = 0, r = 7; i < bh.length; i++) { r = (r * 16807) % 2147483647; if (i % 7 === 0) bh[i] += (r / 2147483647 - 0.5) * 0.02; }
   const bm = new T.MeshPhysicalMaterial({ color: metal, metalness: 1, roughness: rough + 0.16, envMapIntensity: env, normalMap: tex(normals(bh, size, 9 * u)) });
   group.add(new T.Mesh(sweep(shape, rim), m), new T.Mesh(sweep(shape, back), m), new T.Mesh(disc(shape, 8.6, 4, 3, 1), face), new T.Mesh(disc(shape, 8.6, -5, 1.5, -1), bm));
@@ -142,14 +146,14 @@ function build(id, engraved, size) {
 }
 
 /** canvas에 메달 하나를 보여 준다. spin이면 한 바퀴 돌며 나타나고, 손가락으로 돌릴 수 있다. */
-export async function showMedal(canvas, id, { engraved = [], spin = true, size = 1024, ratio = Math.min(3, devicePixelRatio) } = {}) {
+export async function showMedal(canvas, id, { engraved = [], route = null, spin = true, size = 1024, ratio = Math.min(3, devicePixelRatio) } = {}) {
   await document.fonts.load('800 40px "Wanted Display"', '가1').catch(() => {});
   const r = new T.WebGLRenderer({ canvas, alpha: true, antialias: true, preserveDrawingBuffer: true }), scene = new T.Scene(), cam = new T.PerspectiveCamera(24, 1, 10, 2000);
   r.toneMapping = T.NeutralToneMapping; r.toneMappingExposure = 0.92; r.setPixelRatio(ratio);
   const w = canvas.clientWidth || 300; r.setSize(w, w, false);
   cam.position.z = 600; scene.environment = studio(r);
   const sun = new T.DirectionalLight('#fff', 1.6); sun.position.set(-120, 220, 300); scene.add(sun);
-  const medal = build(id, engraved, size); scene.add(medal);
+  const medal = build(id, engraved, route, size); scene.add(medal);
   let ry = spin ? -Math.PI * 2 : -0.3, rx = 0.12, vy = 0, drag = null, raf = 0, dead = false, rest = -0.3;
   const draw = () => { medal.rotation.set(rx, ry, 0); r.render(scene, cam); };
   const loop = () => {
