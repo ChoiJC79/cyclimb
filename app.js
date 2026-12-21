@@ -352,7 +352,7 @@ async function openCourse(id) {
     <div class="box" id="c-map"></div>
     <div class="row"><button class="primary" data-b="follow">${raw(icon('path'))}따라가기</button><button data-b="save">${raw(icon('save'))}지도 저장</button></div><p id="c-out" class="sub" role="status">${b.progress > 0 ? '초록 선은 이미 지나간 구간입니다.' : ''}</p>
     <h2>코스 정보</h2><div class="white"><div class="hero" style="font-size:64px;margin-bottom:16px">${shortKm(c.m)}<i>km</i></div><div class="grid">${raw(stat('누적 상승', c.up, 'm') + stat('예상 시간', hours(c.hours)) + stat('어려움', core.LEVELS[c.level]) + stat('최저 고도', c.lo, 'm') + stat('최고 고도', c.top, 'm') + (here ? stat('출발점까지', shortKm(here), 'km') : ''))}</div>
-    <p class="sub">${c.loop || c.sport === 'ride' ? '' : '거리와 시간은 편도입니다. 돌아오는 길은 따로 잡으세요. '}예상 시간은 거리와 상승으로 계산했고 쉬는 시간은 빠져 있습니다.</p></div>
+    <p class="sub">${c.loop || c.sport === 'ride' ? '' : '거리와 시간은 편도입니다. 돌아오는 길은 따로 잡으세요. '}예상 시간은 거리와 상승으로 계산했고 쉬는 시간은 빠져 있습니다. 어려움은 예상 시간으로 정하고, 바윗길은 한 단계 올렸습니다.</p></div>
     <a class="set white" href="https://maps.apple.com/?daddr=${p.lat.toFixed(5)},${p.lon.toFixed(5)}" target="_blank" rel="noopener">출발점까지 길 찾기${raw(icon('next'))}</a>
     <h2>고도</h2><div class="white">${raw(chart(c.prof, c.lo, c.top))}<p class="sub">지형 자료로 계산한 값이라 뾰족한 정상은 실제 높이보다 낮게 나옵니다.</p></div>
     <h2>완주 메달</h2><button class="soon" data-b="medal"><img class="${b.earned ? '' : 'dim'}" src="medals/${b.id}.webp" alt=""><span><b>${b.earned ? `${date(b.earned)} 완주` : pct ? `${pct}% 지났습니다` : '아직 가지 않은 길입니다'}</b><span class="sub">${b.earned ? '메달을 눌러 자세히 보세요.' : '코스의 90%를 지나면 받습니다. 여러 날에 나누어 가도 되고 방향은 상관없습니다.'}</span>${raw(b.earned ? '' : html`<progress value="${b.progress}" aria-label="진행 정도"></progress>`)}</span></button>

@@ -179,7 +179,7 @@ let ready;
 export const courses = () => ready ??= COURSES.map(c => {
   const pts = decode(c.line), a = pts[0], b = pts.at(-1), [speed, climb] = { hike: [4, 500], walk: [4, 500], run: [8, 800], ride: [16, 600] }[c.sport];
   const hours = c.m / 1000 / speed + c.up / climb;
-  return { ...c, pts, hours, level: hours < 1.5 ? 0 : hours < 3.3 ? 1 : hours < 6 ? 2 : 3, loop: haversine(a.lat, a.lon, b.lat, b.lon) < 300, marks: spread(pts, Math.min(100, Math.max(20, Math.round(c.m / 150)))) };
+  return { ...c, pts, hours, level: Math.min(3, (hours < 1.5 ? 0 : hours < 3.3 ? 1 : hours < 6 ? 2 : 3) + (c.rock ?? 0)), loop: haversine(a.lat, a.lon, b.lat, b.lon) < 300, marks: spread(pts, Math.min(100, Math.max(20, Math.round(c.m / 150)))) };
 });
 export const LEVELS = ['쉬움', '보통', '힘듦', '아주 힘듦'];
 
@@ -244,9 +244,10 @@ export function badges(all) {
     const seen = new Set();
     return run(`c-${c.id}`, `${SPORTS[c.sport].title} 코스`, c.name, `${km1(c.m)} 코스 완주`, a => walked(c, a, seen).size / c.marks.length / FULL);
   });
+  const gangwon = courses().filter(c => c.area === '강원').map(c => c.id);
   /** 코스 메달을 n개 모으면 받는다. */
-  const tally = (id, title, detail, ids) => {
-    const n = ids.length || +id.slice(1), got = route.filter(b => b.earned && (!ids.length || ids.includes(b.id.slice(2)))).map(b => b.earned).sort((a, b) => a - b);
+  const tally = (id, title, detail, ids, n = ids.length || +id.slice(1)) => {
+    const got = route.filter(b => b.earned && (!ids.length || ids.includes(b.id.slice(2)))).map(b => b.earned).sort((a, b) => a - b);
     return { id, group: '코스 모으기', title, detail, progress: Math.min(1, got.length / n), earned: got[n - 1] ?? null };
   };
   return [
@@ -275,7 +276,8 @@ export function badges(all) {
     days('day3', 3, '사흘 연속'), days('day7', 7, '이레 연속'), days('day30', 30, '서른 날 연속'),
     streak('s4', 4, '작은 돌탑'), streak('s12', 12, '세 돌탑'), streak('s26', 26, '반년의 나무'), streak('s52', 52, '한 해 개근'), streak('s104', 104, '두 해 개근'),
     within('m100', '한 달 100km', '한 달 동안 100km', 100, monthKey), within('m200', '한 달 200km', '한 달 동안 200km', 200, monthKey), within('m300', '한 달 300km', '한 달 동안 300km', 300, monthKey), within('y1000', '한 해 1,000km', '한 해 동안 1,000km', 1000, t => new Date(t).getFullYear()),
-    tally('c1', '첫 코스', '추천 코스 1개 완주', []), tally('c5', '다섯 코스', '추천 코스 5개 완주', []), tally('c10', '열 코스', '추천 코스 10개 완주', []), tally('c25', '스물다섯 코스', '추천 코스 25개 완주', []), tally('c50', '모든 코스', '추천 코스 50개 완주', []),
+    tally('c1', '첫 코스', '추천 코스 1개 완주', []), tally('c5', '다섯 코스', '추천 코스 5개 완주', []), tally('c10', '열 코스', '추천 코스 10개 완주', []), tally('c25', '스물다섯 코스', '추천 코스 25개 완주', []), tally('c50', '쉰 코스', '추천 코스 50개 완주', []), tally('call', '모든 코스', `추천 코스 ${route.length}개 완주`, courses().map(c => c.id)),
+    tally('gw10', '강원 열 코스', '강원도 코스 10개 완주', gangwon, 10), tally('gw25', '강원 스물다섯 코스', '강원도 코스 25개 완주', gangwon, 25), tally('gwall', '강원 완주', `강원도 코스 ${gangwon.length}개 완주`, gangwon),
     tally('big3', '세 큰 산', '한라산, 지리산, 설악산 정상 코스 완주', ['halla', 'jiri', 'daecheong']),
     ...route,
   ];
