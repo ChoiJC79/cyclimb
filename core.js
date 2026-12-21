@@ -101,7 +101,9 @@ export function at(an, m) {
 
 export function summarize(an) {
   const f = an.points[0];
-  return { distance: an.distance, moving: an.moving, elapsed: an.elapsed, gain: an.gain, top: an.top, max: an.max, lat: f.lat, lon: f.lon };
+  // 목록에 그릴 고도 모양 48점.
+  const prof = Array.from({ length: 48 }, (_, i) => Math.round(at(an, an.distance * i / 47).ele));
+  return { distance: an.distance, moving: an.moving, elapsed: an.elapsed, gain: an.gain, top: an.top, max: an.max, lat: f.lat, lon: f.lon, prof };
 }
 
 export function defaultName(sport, ms) {
@@ -154,36 +156,43 @@ export function offRoute(lat, lon, route) {
 
 export function badges(all) {
   const list = all.filter(a => a.end && a.summary?.distance >= 100 && a.summary.moving > 0 && a.summary.distance / a.summary.moving <= SPORTS[a.sport].avg).sort((a, b) => a.start - b.start);
-  const total = (title, detail, goal, f) => {
-    let sum = 0, earned = null;
-    for (const a of list) { sum += f(a); if (!earned && sum >= goal) earned = a.end; }
-    return { title, detail, progress: Math.min(1, sum / goal), earned };
+  /** f가 돌려주는 진행 정도(0~1)가 처음 1이 된 기록의 날짜를 준다. 기록을 시간순으로 한 번씩만 넘긴다. */
+  const run = (id, group, title, detail, f) => {
+    let progress = 0, earned = null;
+    for (const a of list) { progress = Math.max(progress, f(a)); if (!earned && progress >= 1) earned = a.end; }
+    return { id, group, title, detail, progress: Math.min(1, progress), earned };
   };
-  const best = (title, detail, goal, f) => ({ title, detail, progress: Math.min(1, Math.max(0, ...list.map(f)) / goal), earned: list.find(a => f(a) >= goal)?.end ?? null });
-  const streak = weeks => {
-    let run = 0, longest = 0, last = null, earned = null;
-    for (const a of list) {
+  const total = (id, group, title, detail, goal, f) => { let sum = 0; return run(id, group, title, detail, a => (sum += f(a)) / goal); };
+  const best = (id, group, title, detail, goal, f) => run(id, group, title, detail, a => f(a) / goal);
+  const kinds = (id, group, title, detail, n, f) => { const got = new Set(); return run(id, group, title, detail, a => { const k = f(a); if (k != null) got.add(k); return got.size / n; }); };
+  const streak = (id, weeks, title) => {
+    let n = 0, last = null;
+    return run(id, '꾸준함', title, `${weeks}주 동안 매주 운동`, a => {
       const w = weekStart(a.start);
-      if (w === last) continue;
-      run = last !== null && Math.round((w - last) / 6048e5) === 1 ? run + 1 : 1;
-      last = w; longest = Math.max(longest, run);
-      if (!earned && run >= weeks) earned = a.end;
-    }
-    return { title: `${weeks}주 연속`, detail: `${weeks}주 동안 매주 운동`, progress: Math.min(1, longest / weeks), earned };
+      if (w !== last) { n = last !== null && Math.round((w - last) / 6048e5) === 1 ? n + 1 : 1; last = w; }
+      return n / weeks;
+    });
   };
   const km = a => a.summary.distance / 1000, up = a => a.summary.gain, only = (s, f) => a => a.sport === s ? f(a) : 0;
+  const sun = a => sunTimes(a.summary.lat, a.summary.lon, a.start), day = a => new Date(a.start), months = {};
   return [
-    total('첫걸음', '첫 기록 완료', 1, () => 1),
-    total('50km', '누적 거리 50km', 50, km), total('경부 종주', '누적 거리 400km', 400, km), total('1,000km', '누적 거리 1,000km', 1000, km),
-    total('한라산 높이', '누적 상승 1,947m', 1947, up), total('에베레스트 높이', '누적 상승 8,849m', 8849, up),
-    best('천 미터 오름', '한 번 산행에 1,000m 상승', 1000, only('hike', up)),
-    best('10km 달리기', '한 번에 10km', 10, only('run', km)), best('하프 마라톤', '한 번에 21.1km', 21.0975, only('run', km)),
-    best('백 킬로 라이딩', '자전거로 한 번에 100km', 100, only('ride', km)),
-    best('일출 산행', '해 뜨기 전에 시작한 등산', 1, a => {
-      const sun = a.sport === 'hike' && sunTimes(a.summary.lat, a.summary.lon, a.start);
-      return sun && a.start < sun.rise && a.end > sun.rise ? 1 : 0;
-    }),
-    streak(4), streak(12),
+    total('first', '시작', '첫걸음', '첫 기록 완료', 1, () => 1), total('n10', '시작', '열 번째', '기록 10회', 10, () => 1), total('n100', '시작', '백 번째', '기록 100회', 100, () => 1),
+    kinds('all4', '시작', '네 가지 운동', '네 종목 모두 기록', 4, a => a.sport),
+    total('d50', '누적 거리', '길 위에서', '누적 거리 50km', 50, km), total('d100', '누적 거리', '백 킬로', '누적 거리 100km', 100, km), total('d400', '누적 거리', '경부 종주', '누적 거리 400km', 400, km),
+    total('d633', '누적 거리', '국토종주', '누적 거리 633km', 633, km), total('d1000', '누적 거리', '천 킬로', '누적 거리 1,000km', 1000, km),
+    total('u1947', '누적 상승', '한라산', '누적 상승 1,947m', 1947, up), total('u2744', '누적 상승', '백두산', '누적 상승 2,744m', 2744, up), total('u8849', '누적 상승', '에베레스트', '누적 상승 8,849m', 8849, up),
+    best('h10', '등산', '10km 산행', '한 번 산행에 10km', 10, only('hike', km)), best('h20', '등산', '긴 능선', '한 번 산행에 20km', 20, only('hike', km)),
+    best('g500', '등산', '오백 미터 오름', '한 번 산행에 500m 상승', 500, only('hike', up)), best('g1000', '등산', '천 미터 오름', '한 번 산행에 1,000m 상승', 1000, only('hike', up)),
+    best('t1000', '등산', '천 고지', '등산으로 높이 1,000m 도달', 1000, only('hike', a => a.summary.top)), best('t1500', '등산', '구름 위', '등산으로 높이 1,500m 도달', 1500, only('hike', a => a.summary.top)), best('t1900', '등산', '별 아래', '등산으로 높이 1,900m 도달', 1900, only('hike', a => a.summary.top)),
+    best('r5', '달리기·걷기', '5km 달리기', '한 번에 5km', 5, only('run', km)), best('r10', '달리기·걷기', '10km 달리기', '한 번에 10km', 10, only('run', km)), best('r21', '달리기·걷기', '하프 마라톤', '한 번에 21.1km', 21.0975, only('run', km)),
+    best('r42', '달리기·걷기', '마라톤', '한 번에 42.195km', 42.195, only('run', km)), best('w10', '달리기·걷기', '10km 걷기', '한 번에 10km', 10, only('walk', km)),
+    best('b30', '자전거', '30km 라이딩', '한 번에 30km', 30, only('ride', km)), best('b100', '자전거', '백 킬로 라이딩', '한 번에 100km', 100, only('ride', km)), best('b200', '자전거', '이백 킬로 라이딩', '한 번에 200km', 200, only('ride', km)),
+    best('sunrise', '때와 계절', '일출 산행', '해 뜨기 전에 시작한 등산', 1, only('hike', a => { const s = sun(a); return s && a.start < s.rise && a.end > s.rise ? 1 : 0; })),
+    best('sunset', '때와 계절', '해넘이', '해가 지는 순간에 운동', 1, a => { const s = sun(a); return s && a.start < s.set && a.end > s.set ? 1 : 0; }),
+    best('night', '때와 계절', '새벽 출발', '새벽 5시 전에 시작', 1, a => day(a).getHours() < 5 ? 1 : 0), best('newyear', '때와 계절', '새해 첫날', '1월 1일에 운동', 1, a => day(a).getMonth() === 0 && day(a).getDate() === 1 ? 1 : 0),
+    kinds('seasons', '때와 계절', '사계절 산행', '봄·여름·가을·겨울에 모두 등산', 4, a => a.sport === 'hike' ? Math.floor((day(a).getMonth() + 10) % 12 / 3) : null),
+    streak('s4', 4, '작은 돌탑'), streak('s12', 12, '세 돌탑'), streak('s26', 26, '반년의 나무'), streak('s52', 52, '한 해 개근'),
+    run('m100', '꾸준함', '한 달 100km', '한 달 동안 100km', a => { const k = monthKey(a.start); months[k] = (months[k] ?? 0) + km(a); return months[k] / 100; }),
   ];
 }
 
@@ -259,5 +268,6 @@ export function pace(mps, sport) {
   const s = Math.round(1000 / mps);
   return [`${Math.floor(s / 60)}'${two(s % 60)}"`, '/km'];
 }
+export const monthKey = ms => { const d = new Date(ms); return d.getFullYear() * 12 + d.getMonth(); };
 export const date = ms => { const d = new Date(ms); return `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`; };
 export const clock = ms => { const d = new Date(ms); return `${two(d.getHours())}:${two(d.getMinutes())}`; };

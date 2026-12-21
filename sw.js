@@ -1,8 +1,14 @@
 // 통신이 없어도 앱이 열리고, 한 번 본 지도는 다시 보이게 한다.
 // SHELL은 web-test/release.mjs가 파일 내용으로 만든다. 바뀌면 모든 파일을 한꺼번에 새로 받으므로 옛 파일과 섞이지 않는다.
-const SHELL = 'shell-f2708c1455', MAP = 'map-1', EARTH = 'earth-1';
-const FILES = ['./', 'style.css', 'app.js', 'core.js', 'store.js', 'video.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png',
-  'vendor/maplibre-gl.mjs', 'vendor/maplibre-gl-worker.mjs', 'vendor/maplibre-gl.css', 'vendor/flyover.js'];
+const SHELL = 'shell-b208479fa7', MAP = 'map-1', EARTH = 'earth-2';
+const FILES = ['./', 'style.css', 'app.js', 'core.js', 'store.js', 'video.js', 'icons.js', 'medal.js', 'medal-art.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png',
+  'vendor/maplibre-gl.mjs', 'vendor/maplibre-gl-worker.mjs', 'vendor/maplibre-gl.css', 'vendor/flyover.js', 'vendor/three.js', 'vendor/wanted-display.woff2', 'vendor/wanted-text.woff2',
+  'medals/all4.webp', 'medals/b100.webp', 'medals/b200.webp', 'medals/b30.webp', 'medals/d100.webp', 'medals/d1000.webp', 'medals/d400.webp',
+  'medals/d50.webp', 'medals/d633.webp', 'medals/first.webp', 'medals/g1000.webp', 'medals/g500.webp', 'medals/h10.webp', 'medals/h20.webp',
+  'medals/m100.webp', 'medals/n10.webp', 'medals/n100.webp', 'medals/newyear.webp', 'medals/night.webp', 'medals/r10.webp', 'medals/r21.webp',
+  'medals/r42.webp', 'medals/r5.webp', 'medals/s12.webp', 'medals/s26.webp', 'medals/s4.webp', 'medals/s52.webp', 'medals/seasons.webp',
+  'medals/sunrise.webp', 'medals/sunset.webp', 'medals/t1000.webp', 'medals/t1500.webp', 'medals/t1900.webp', 'medals/u1947.webp', 'medals/u2744.webp',
+  'medals/u8849.webp', 'medals/w10.webp'];
 const LIMIT = { [MAP]: 6000, [EARTH]: 1500 };
 
 self.addEventListener('install', e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
