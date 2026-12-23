@@ -3,6 +3,7 @@ import * as core from './core.js';
 import * as store from './store.js';
 import { icon } from './icons.js';
 import { COURSE_VER } from './courses.js';
+import * as sound from './sound.js';
 const { SPORTS, analyze, km, duration, pace, date, clock } = core;
 
 const $ = id => document.getElementById(id);
@@ -68,20 +69,20 @@ function keep(p) {
   p.seg = rec.seg;
   rec.pts.push(p);
   store.addPoint(rec.a.id, p).then(() => { rec.writeError = ''; }, e => {
-    if (!rec.writeError) say('기록을 저장하지 못하고 있습니다.');
+    if (!rec.writeError) say('unsaved');
     rec.writeError = e?.message || '저장 공간이 부족할 수 있습니다.';
     notice();
   });
   if (guide && p.acc < 30) {
     rec.off = core.offRoute(p.lat, p.lon, guide.points) > 60 ? rec.off + 1 : 0;
-    if (rec.off === 4) say('경로에서 벗어났습니다. 지도를 확인하세요.');
+    if (rec.off === 4) say('off');
   }
 }
 
 async function start() {
   if (rec.state !== 'idle') return;
   const now = Date.now(), a = { id: crypto.randomUUID(), sport, name: core.defaultName(sport, now), start: now, end: null, lost: 0 };
-  say(`${SPORTS[sport].title} 기록을 시작합니다.`); // iOS는 단추를 누른 순간에만 음성을 허용하므로 가장 먼저 부른다.
+  say(sport);
   navigator.storage?.persist?.().catch(() => {});
   try { await store.put(a); } catch (e) { return fail(new Error(`이 브라우저에서는 저장할 수 없습니다. 개인정보 보호 모드인지 확인하세요. (${e?.message})`)); }
   begin(a, []);
@@ -125,12 +126,17 @@ async function finish(a, pts) {
   if (won.length) medal(won);
 }
 
-function say(text) {
-  if (setting('voice') === 'off' || !window.speechSynthesis) return;
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = 'ko-KR';
-  speechSynthesis.speak(u);
+/** 음성 안내 간격(km). 0이면 모든 음성을 끈다. */
+const gap = () => +(setting('gap') ?? (setting('voice') === 'off' ? 0 : 1));
+const say = (...keys) => { if (gap() && keys.length) sound.speak(keys).catch(console.error); };
+function drawGap() {
+  for (const e of document.querySelectorAll('[data-gaps]')) e.innerHTML = html`<span>음성 안내</span><div class="seg" role="group" aria-label="음성 안내 간격">${raw([0, 1, 3, 5].map(n => html`<button data-gap="${n}" aria-pressed="${n === gap()}">${n ? `${n}km` : '끔'}</button>`).join(''))}</div>`;
 }
+document.addEventListener('click', e => {
+  const n = e.target.closest('[data-gap]')?.dataset.gap;
+  if (n === undefined) return;
+  setting('gap', n); drawGap(); say(`e${n}`);
+});
 
 let lastStats = 0;
 function tick() {
@@ -142,14 +148,11 @@ function tick() {
     rec.stats = analyze(rec.pts, rec.a.sport);
     if ($('dim').hidden) drawTrack();
     const n = Math.floor(rec.stats.distance / 1000);
-    if (n > rec.spokenKm) {
-      rec.spokenKm = n;
-      const m = Math.floor(rec.stats.moving / 60);
-      say(`${n}킬로미터. 이동 시간 ${m >= 60 ? `${Math.floor(m / 60)}시간 ` : ''}${m % 60}분.`);
-    }
+    if (core.crossed(rec.spokenKm, n, gap())) say(...core.kmWords(n, rec.stats.moving));
+    rec.spokenKm = Math.max(rec.spokenKm, n);
   }
   const sun = rec.a.sport === 'hike' && !rec.sunWarned && rec.here && core.sunTimes(rec.here.lat, rec.here.lon, now);
-  if (sun && now > sun.set - 72e5 && now < sun.set) { rec.sunWarned = sun.set; say(`해가 ${clock(sun.set)}에 집니다. 하산 시각을 확인하세요.`); }
+  if (sun && now > sun.set - 72e5 && now < sun.set) { rec.sunWarned = sun.set; say('sun', ...core.timeWords(Math.max(1, Math.round((sun.set - now) / 6e4))), 'left'); }
   awake(); live(); notice();
 }
 setInterval(tick, 1000);
@@ -221,6 +224,46 @@ function safety() {
 
 function dim() { $('dim').hidden = false; $('map').hidden = true; live(); }
 function undim() { if ($('dim').hidden) return; $('dim').hidden = true; $('map').hidden = false; map?.resize(); drawTrack(); }
+
+// ── 음악
+
+function musicMenu() {
+  const d = sheet(html`<h2>음악과 음성 안내</h2><div class="gap" data-gaps></div><div id="songs"></div><p id="s-out" role="status"></p>
+    <div class="menu"><button data-m="add">${raw(icon('plus'))}폰에 있는 음악 파일 넣기</button></div>
+    <p class="sub">애플뮤직, 멜론 같은 앱의 음악은 그 앱에서 재생한 뒤 돌아오세요. 음성 안내는 음악을 멈추지 않고 겹쳐 나옵니다. 넣은 곡은 이 폰에만 저장하고 백업 파일에는 들어가지 않습니다.</p>`);
+  drawGap(); drawMusic();
+  d.querySelector('[data-m=add]').onclick = () => $('f-music').click();
+}
+$('f-music').onchange = async e => {
+  const fs = [...e.target.files]; e.target.value = '';
+  if (!fs.length) return;
+  const say = t => { if ($('s-out')) $('s-out').textContent = t; };
+  say(`${fs.length}곡을 저장하는 중입니다.`);
+  navigator.storage?.persist?.().catch(() => {});
+  const bad = await sound.addSongs(fs);
+  say(bad.length ? `저장하지 못한 파일: ${bad.join(', ')}. 저장 공간을 확인하세요.` : `${fs.length}곡을 넣었습니다.`);
+};
+function drawMusic() {
+  const p = sound.player, s = p.song, box = $('songs');
+  $('b-music').classList.toggle('on', p.playing);
+  $('now').innerHTML = html`<button class="t" data-p="menu" aria-label="음악과 음성 안내 열기">${raw(icon('music'))}<b>${s?.name ?? '음악과 음성 안내'}</b></button>` + (s ? html`<button data-p="toggle" aria-label="${p.playing ? '음악 멈춤' : '음악 재생'}">${raw(icon(p.playing ? 'pause' : 'play'))}</button><button data-p="next" aria-label="다음 곡">${raw(icon('fwd'))}</button>` : '');
+  if (!box) return;
+  box.innerHTML = s ? html`<div class="deck"><b>${s.name}</b><div><button data-p="prev" aria-label="이전 곡">${raw(icon('prev'))}</button><button class="go" data-p="toggle" aria-label="${p.playing ? '음악 멈춤' : '음악 재생'}">${raw(icon(p.playing ? 'pause' : 'play'))}</button><button data-p="next" aria-label="다음 곡">${raw(icon('fwd'))}</button></div></div>
+    <label class="set">섞어 듣기<input type="checkbox" id="s-shuffle" ${raw(p.shuffle ? 'checked' : '')}></label>
+    <ul class="songs">${raw(p.songs.map(x => html`<li><button data-song="${x.id}" aria-current="${x.id === p.id}">${x.name}</button><button data-del="${x.id}" aria-label="${x.name} 빼기">${raw(icon('close'))}</button></li>`).join(''))}</ul>` : '';
+  if (s) $('s-shuffle').onchange = e => { setting('shuffle', e.target.checked ? 'on' : 'off'); sound.setShuffle(e.target.checked); };
+  if (p.error) $('s-out').textContent = p.error;
+}
+sound.player.onchange = drawMusic;
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-p],[data-song],[data-del]')?.dataset;
+  if (!b) return;
+  if (b.p === 'menu') musicMenu();
+  else if (b.p === 'toggle') sound.player.playing ? sound.pause() : sound.play();
+  else if (b.p) sound.skip(b.p === 'next' ? 1 : -1);
+  else if (b.song) sound.play(b.song);
+  else sound.removeSong(b.del).catch(fail);
+});
 
 // ── 지도
 
@@ -685,9 +728,9 @@ async function renderStats() {
     <h2>${now.getFullYear()}년</h2><div class="white"><div class="grid">${raw(stat('거리', year.d, 'km') + stat('이동 시간', year.t) + stat('누적 상승', year.g, 'm'))}</div></div>
     <h2>메달 ${got}/${bs.length}</h2>${raw(soon ? html`<button class="soon" data-medal="${soon.id}">${raw(img(soon))}<span><span class="sub">곧 받을 메달</span><b>${soon.title}</b>${soon.detail}<progress value="${soon.progress}" aria-label="진행 정도"></progress></span></button>` : '')}
     ${raw([...new Set(bs.map(b => b.group))].map(g => { const m = bs.filter(b => b.group === g); return html`<details open><summary>${g}<span>${m.filter(b => b.earned).length}/${m.length}</span></summary><div class="medals">${raw(m.map(b => html`<button class="${b.earned ? '' : 'off'}" data-medal="${b.id}">${raw(img(b))}${b.title}${raw(b.earned ? html`<small>${date(b.earned)}</small>` : html`<small>${b.detail}</small>${raw(b.progress > 0 ? html`<progress value="${b.progress}" aria-label="진행 정도"></progress>` : '')}`)}</button>`).join(''))}</div></details>`; }).join(''))}
-    <h2>설정</h2><div class="white"><label class="set">1km마다 음성 안내<input type="checkbox" id="s-voice" ${raw(setting('voice') === 'off' ? '' : 'checked')}></label></div>
+    <h2>설정</h2><div class="white"><div class="gap" data-gaps></div><p class="sub">「끔」을 고르면 경로 이탈과 일몰 안내도 나오지 않습니다. 아이폰이 무음 모드이면 안내가 들리지 않을 수 있습니다.</p></div>
     <p class="sub">지도: OpenFreeMap, OpenMapTiles, OpenStreetMap 기여자. 추천 코스: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener" style="color:inherit">OpenStreetMap 기여자</a>(ODbL 1.0), 경로 계산 BRouter, 고도 Terrain Tiles. 위성사진: <a href="https://cloudless.eox.at" target="_blank" rel="noopener" style="color:inherit">EOxCloudless</a> by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2025), CC BY-NC-SA 4.0. 위성사진이 들어간 영상은 비상업 용도로만 쓸 수 있습니다. <a href="vendor/LICENSES.txt" style="color:inherit">쓰인 프로그램과 라이선스</a></p>`;
-  $('s-voice').onchange = e => setting('voice', e.target.checked ? 'on' : 'off');
+  drawGap();
   $('view-stats').onclick = e => { const id = e.target.closest('[data-medal]')?.dataset.medal; if (id) medal([bs.find(b => b.id === id)]).catch(fail); };
 }
 
@@ -713,6 +756,7 @@ $('b-stop').onclick = () => {
 };
 $('b-safety').onclick = safety;
 $('b-map').onclick = mapMenu;
+$('b-music').onclick = musicMenu;
 $('b-locate').onclick = () => { follow = true; if (!rec.here) watch(); drawHere(); };
 $('b-dim').onclick = dim;
 // 아이폰은 화면이 꺼지면 웹페이지의 GPS를 끈다(WebKit GeolocationController). 그래서 무료 앱의 기록을 받아 쓴다.
@@ -728,12 +772,14 @@ $('b-undim').onpointerdown = e => { e.currentTarget.classList.add('hold'); hold 
 for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) $('b-undim').addEventListener(ev, e => { e.currentTarget.classList.remove('hold'); clearTimeout(hold); });
 $('b-undim').oncontextmenu = e => e.preventDefault();
 
-for (const [id, k, t] of [['b-safety', 'sos', '안전'], ['b-locate', 'locate', ''], ['b-map', 'map', ''], ['b-dim', 'lock', '화면 잠금'], ['b-stop', 'stop', '끝내기']]) $(id).innerHTML = icon(k) + t;
+for (const [id, k, t] of [['b-safety', 'sos', '안전'], ['b-locate', 'locate', ''], ['b-map', 'map', ''], ['b-music', 'music', ''], ['b-dim', 'lock', '화면 잠금'], ['b-stop', 'stop', '끝내기']]) $(id).innerHTML = icon(k) + t;
 for (const b of $('tabs').children) b.innerHTML = icon({ record: 'rec', course: 'path', list: 'list', stats: 'stats' }[b.dataset.tab]) + b.textContent;
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
+drawGap();
 paint();
 watch();
+sound.loadSongs(setting('shuffle') === 'on').catch(console.error);
 store.get('guide').then(g => { guide = g ?? null; drawTrack(); notice(); }, () => {});
 initMap().catch(console.error);
 // 갑자기 닫힌 기록이 있으면 버리지 않고 물어본다.

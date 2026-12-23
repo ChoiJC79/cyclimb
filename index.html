@@ -26,16 +26,19 @@
     <button id="b-safety" class="safety"></button>
     <button id="b-locate" class="round" aria-label="내 위치로"></button>
     <button id="b-map" class="round" aria-label="지도 저장과 따라갈 경로"></button>
+    <button id="b-music" class="round" aria-label="음악과 음성 안내"></button>
   </div>
   <div class="panel">
     <div id="notice" role="status"></div>
     <div id="idle">
       <div id="sports" role="group" aria-label="종목"></div>
+      <div class="gap" data-gaps></div>
       <button id="b-start" class="primary big">시작</button>
       <button id="b-off" class="link">화면을 끄고 기록하려면</button>
     </div>
     <div id="live" hidden>
       <div id="stats"></div>
+      <div id="now"></div>
       <div class="ctls">
         <button id="b-dim" class="ctl"></button>
         <button id="b-pause" class="ctl main"></button>
@@ -62,6 +65,7 @@
 <input id="f-gpx" type="file" accept=".gpx,application/gpx+xml,text/xml,application/xml,application/octet-stream" multiple hidden>
 <input id="f-guide" type="file" accept=".gpx,application/gpx+xml,text/xml,application/xml,application/octet-stream" hidden>
 <input id="f-backup" type="file" accept=".json,application/json" hidden>
+<input id="f-music" type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac" multiple hidden>
 <input id="f-photo" type="file" accept="image/*" multiple hidden>
 <script type="module" src="app.js"></script>
 </body>

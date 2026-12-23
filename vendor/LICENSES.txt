@@ -656,3 +656,6 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 courses.js: route data (c) OpenStreetMap contributors, available under the Open Database License 1.0
 https://www.openstreetmap.org/copyright  https://opendatacommons.org/licenses/odbl/1-0/
 Routing: BRouter. Elevation: Terrain Tiles (Mapzen, AWS Open Data).
+
+voice.bin: synthetic speech generated with Qwen3-TTS-12Hz-0.6B-CustomVoice (Apache License 2.0)
+https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice

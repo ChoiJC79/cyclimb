@@ -48,3 +48,4 @@ export const remove = id => tx(['activities', 'points'], 'readwrite', t => {
 });
 export const get = k => tx('kv', 'readonly', t => t.objectStore('kv').get(k));
 export const set = (k, v) => tx('kv', 'readwrite', t => void t.objectStore('kv').put(v, k));
+export const del = k => tx('kv', 'readwrite', t => void t.objectStore('kv').delete(k));

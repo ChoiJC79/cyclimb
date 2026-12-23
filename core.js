@@ -283,6 +283,13 @@ export function badges(all) {
   ];
 }
 
+/** 음성 안내 간격(km)을 넘었는가. */
+export const crossed = (from, to, gap) => gap > 0 && Math.floor(to / gap) > Math.floor(from / gap);
+/** 시간을 음성 조각 이름으로. 음성은 499km, 24시간까지 있다. */
+export const timeWords = min => { const h = Math.floor(min / 60), m = min % 60; return h > 24 ? [] : [...(h ? [`h${h}`] : []), ...(m ? [`m${m}`] : [])]; };
+export const kmWords = (n, sec) => { const t = timeWords(Math.floor(sec / 60)); const c = n - n % 100;
+  return [...(n < 1 || n > 499 ? [] : [...(c && n > c ? [`c${c}`] : []), `k${n > c ? n - c : n}`, 0.15]), ...(t.length ? ['time', ...t] : [])]; };
+
 const km1 = m => `${(m / 1000).toFixed(m < 1e5 ? 1 : 0)}km`;
 const dayStart = ms => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
 /** 월요일 0시(현지 시각). */

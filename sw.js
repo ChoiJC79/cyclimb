@@ -1,7 +1,7 @@
 // 통신이 없어도 앱이 열리고, 한 번 본 지도는 다시 보이게 한다.
 // SHELL은 web-test/release.mjs가 파일 내용으로 만든다. 바뀌면 모든 파일을 한꺼번에 새로 받으므로 옛 파일과 섞이지 않는다.
-const SHELL = 'shell-2d7e81f4de', MAP = 'map-1', EARTH = 'earth-2';
-const FILES = ['./', 'style.css', 'app.js', 'core.js', 'courses.js', 'store.js', 'video.js', 'icons.js', 'medal.js', 'medal-art.js', 'medal-course-art.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png',
+const SHELL = 'shell-e7194d748d', MAP = 'map-1', EARTH = 'earth-2';
+const FILES = ['./', 'style.css', 'app.js', 'core.js', 'courses.js', 'store.js', 'video.js', 'icons.js', 'sound.js', 'voice.js', 'voice.bin', 'medal.js', 'medal-art.js', 'medal-course-art.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png',
   'vendor/maplibre-gl.mjs', 'vendor/maplibre-gl-worker.mjs', 'vendor/maplibre-gl.css', 'vendor/flyover.js', 'vendor/three.js', 'vendor/wanted-display.woff2', 'vendor/wanted-text.woff2',
   'medals/all4.webp', 'medals/aug15.webp', 'medals/b100.webp', 'medals/b150.webp', 'medals/b200.webp', 'medals/b30.webp', 'medals/b300.webp',
   'medals/b50.webp', 'medals/big3.webp', 'medals/bn50.webp', 'medals/bu1000.webp', 'medals/bu2000.webp', 'medals/c-anmok.webp',
